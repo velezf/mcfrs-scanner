@@ -73,6 +73,8 @@ Each step ends at a gate Frank clears.
 2. **Per-call audio tap** (this repo's only part of transcription): save
    each whitelisted dispatch call as an audio file plus metadata
    (talkgroup, time) for `mcfrs-dispatch-transcribe` to pick up.
+   Design and build sequence: `adr/0004-per-call-audio-tap.md` (PROPOSED
+   2026-11-30).
 3. Transcription, matching and the engine bake-off live in
    `mcfrs-dispatch-transcribe` (its ADRs 0001–0002); its `docs/RESUME.md`
    holds that plan.
