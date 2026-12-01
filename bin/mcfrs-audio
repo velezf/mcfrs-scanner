@@ -19,4 +19,5 @@ fi
 
 # op25-pcm-pace replaces OP25's audio.py -s: same UDP input, but CONTINUOUS output
 # (silence between calls) so Icecast never hits its source timeout (docs/AUDIO.md).
-exec /usr/local/bin/op25-pcm-pace --port "$OP25_AUDIO_PORT" | "$@"
+# Found on PATH (systemd's default PATH has /usr/local/bin) so tests/test_audio.py can stub it.
+exec op25-pcm-pace --port "$OP25_AUDIO_PORT" | "$@"
