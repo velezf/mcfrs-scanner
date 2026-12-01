@@ -7,6 +7,7 @@ set -eu
 : "${ICECAST_MOUNT:=mcfrs.mp3}"
 : "${OP25_AUDIO_PORT:=23456}"
 : "${ALSA_DEV:=}"
+: "${CALLTAP_PORT:=}"   # unset in an audio.env from before ADR 0004: no tee
 
 # 8000 Hz s16le mono is OP25's fixed PCM format (apps/sockaudio.py PCM_RATE).
 set -- ffmpeg -hide_banner -loglevel warning -nostdin \
@@ -20,4 +21,10 @@ fi
 # op25-pcm-pace replaces OP25's audio.py -s: same UDP input, but CONTINUOUS output
 # (silence between calls) so Icecast never hits its source timeout (docs/AUDIO.md).
 # Found on PATH (systemd's default PATH has /usr/local/bin) so tests/test_audio.py can stub it.
-exec op25-pcm-pace --port "$OP25_AUDIO_PORT" | "$@"
+# --tee copies every datagram, flags included, to mcfrs-calltap's loopback port
+# (docs/adr/0004-per-call-audio-tap.md).
+if [ -n "$CALLTAP_PORT" ]; then
+    exec op25-pcm-pace --port "$OP25_AUDIO_PORT" --tee "127.0.0.1:${CALLTAP_PORT}" | "$@"
+else
+    exec op25-pcm-pace --port "$OP25_AUDIO_PORT" | "$@"
+fi
