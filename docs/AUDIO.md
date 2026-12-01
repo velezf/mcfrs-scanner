@@ -9,6 +9,8 @@ the box.** Both come off one pipeline; nothing is duplicated in OP25.
 rx.py  -w -W 127.0.0.1 -u 23456        decoded voice, PCM over UDP (loopback only)
    └─▶ op25-pcm-pace --port 23456      continuous 8 kHz PCM on stdout: audio when a
          │                              call is up, digital silence otherwise
+         ├─▶ --tee 127.0.0.1:CALLTAP_PORT   every datagram, flags included, unchanged
+         │      └─▶ mcfrs-calltap       one WAV + JSON per 7A1–7A4 transmission
          └─▶ ffmpeg -f s16le -ar 8000 -ac 1 -i -
                 ├─▶ icecast://…/mcfrs.mp3     LAN stream (any browser, VLC, phone)
                 └─▶ ALSA (USB audio adapter)  the 3.5 mm AUX jack   [optional, see below]
@@ -26,6 +28,13 @@ rx.py  -w -W 127.0.0.1 -u 23456        decoded voice, PCM over UDP (loopback onl
 - The whole thing is `bin/mcfrs-audio`, run by `systemd/mcfrs-audio.service`,
   which is `BindsTo=` the scanner unit: it starts and stops with it and
   never runs alone.
+- **Per-call recorder.** `bin/mcfrs-calltap`, run by
+  `systemd/mcfrs-calltap.service` (also `BindsTo=` the scanner; enabled by
+  `bin/install-on-box.sh`, and `systemctl disable mcfrs-calltap` stops
+  recording). It needs the 2-byte end-of-transmission flags the pacer
+  throws away, hence the tee. Segmenting, labels, file format and the 7-day
+  retention: `adr/0004-per-call-audio-tap.md`. The spool path is in the
+  unit; it is never served or committed.
 - Per-box secrets/devices live in `/etc/mcfrs-scanner/audio.env`
   (template `config/audio.env.example`, never committed filled-in).
 - Icecast listens on the port in `config/audio.env.example`; the mount is

@@ -1,0 +1,30 @@
+[Unit]
+Description=MCFRS per-call recorder (one WAV + JSON per 7A1-7A4 transmission)
+# Lives and dies with the scanner, like mcfrs-audio. Design and file format:
+# docs/adr/0004-per-call-audio-tap.md. `systemctl disable mcfrs-calltap` stops
+# recording; the tee then sends to a closed loopback port, which costs nothing.
+BindsTo=mcfrs-scanner.service
+After=mcfrs-scanner.service
+
+[Service]
+# CALLTAP_PORT (the tee port) is stated once in config/audio.env.example.
+EnvironmentFile=/etc/mcfrs-scanner/audio.env
+ExecStart=/usr/local/bin/mcfrs-calltap --listen-port ${CALLTAP_PORT} --op25-url http://127.0.0.1:8090/ --talkgroups /etc/mcfrs-scanner/mcfrs-calltap.tsv --spool /var/lib/mcfrs-scanner/calls
+Restart=on-failure
+RestartSec=5
+# Exit 2 is bad config (arguments, talkgroup list): retrying cannot fix it.
+RestartPreventExitStatus=2
+User=rocketman
+# The spool: systemd creates both levels owned by rocketman, mode 0750
+# (ADR 0004 decision 5: never served, never committed). Nothing else is writable.
+StateDirectory=mcfrs-scanner mcfrs-scanner/calls
+StateDirectoryMode=0750
+UMask=0027
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+# Enabled by bin/install-on-box.sh, so starting the scanner starts the recorder.
+WantedBy=mcfrs-scanner.service

@@ -60,7 +60,7 @@ must produce silence, logged not heard).
 recent conversations, the player. `UI.md`. Radio-ID aliases are learned
 from the air into `/etc/mcfrs-scanner/radio-ids.tsv`.
 
-## Phase 7 — dispatch to data (PLANNED 2026-11-17, blocked on antenna)
+## Phase 7 — dispatch to data (IN PROGRESS: step 1 done, step 2 building)
 
 Feeds `mcfrs-incidents` now that Everbridge is unavailable (its ADR 0001).
 Each step ends at a gate Frank clears.
@@ -74,7 +74,10 @@ Each step ends at a gate Frank clears.
    each whitelisted dispatch call as an audio file plus metadata
    (talkgroup, time) for `mcfrs-dispatch-transcribe` to pick up.
    Design and build sequence: `adr/0004-per-call-audio-tap.md` (PROPOSED
-   2026-11-30).
+   2026-11-30). Build steps 1 (`op25-pcm-pace --tee`) and 2
+   (`bin/mcfrs-calltap`, built by worktree stream `calltap-core`, CLOSED
+   after integration) landed 2026-12-01; step 3 (unit, install, port)
+   is written; step 4 runs on the box with Frank's go-ahead.
 3. Transcription, matching and the engine bake-off live in
    `mcfrs-dispatch-transcribe` (its ADRs 0001–0002); its `docs/RESUME.md`
    holds that plan.

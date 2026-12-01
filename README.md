@@ -57,7 +57,7 @@ get names as you learn them (`config/radio-ids.tsv.example`).
 
 ```
 sdr-mode            # who owns the dongle right now
-sdr-mode scanner    # stop the I-Gate, start the scanner (+ audio)
+sdr-mode scanner    # stop the I-Gate, start the scanner (+ audio, + per-call recorder)
 sdr-mode igate      # back to the default job
 ```
 `bin/sdr-mode`, installed to `/usr/local/bin` by `bin/install-on-box.sh`.

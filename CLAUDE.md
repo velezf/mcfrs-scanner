@@ -26,7 +26,8 @@ copies the decoder loads), `systemd/*.service` (paths, ports, unit relationships
 - **Ports on the box**: the box-wide table is `~/code/CLAUDE.md` "Shared hardware:
   the Pis" (moved there 2026-11-18). Ours are stated once: Icecast in
   `config/audio.env.example`, the OP25 web terminal in
-  `systemd/mcfrs-scanner.service`, the listening page in `systemd/mcfrs-ui.service`.
+  `systemd/mcfrs-scanner.service`, the listening page in `systemd/mcfrs-ui.service`,
+  the per-call recorder's tee port (`CALLTAP_PORT`) in `config/audio.env.example`.
 - Operator account `rocketman` (in `audio`, `plugdev`, `sudo`).
 - Antenna on the dongle: the roof Arrow J-pole (2 m / 70 cm), back on since
   2026-11-17 (Frank). It is not resonant at 853 MHz but locks the control

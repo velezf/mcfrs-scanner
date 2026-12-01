@@ -98,12 +98,15 @@ metadata; cutting on DRAIN does not need it.)
    - `<UTC start>_<tgid>_<srcaddr>.wav`: 8 kHz s16le mono exactly as OP25
      sent it, no re-encode.
    - `<same stem>.json`: format version, tgid, tag, srcaddr, start and end
-     (UTC, ISO 8601), duration, frame count, end reason (drain, drop,
-     timeout), and any label disagreement.
+     (UTC, ISO 8601), duration, sample count (`samples`), end reason
+     (drain, drop, timeout, retune), and any label disagreement.
+     Consumers read these fields, not the filename: two transmissions
+     starting in the same second get a `-1`, `-2` suffix on the stem.
    - **The JSON is the ready marker.** The WAV is written under a temporary
      name, fsynced and renamed; only then is the JSON written the same way.
      A reader takes only WAVs whose JSON exists. No marker is written for a
-     WAV that failed.
+     WAV that failed, and if the JSON cannot be written the WAV is deleted,
+     so no WAV is left without its marker.
    - Grouping transmissions into one dispatch (dispatcher plus
      acknowledgements, which hang time splits into separate transmissions) is
      `mcfrs-dispatch-transcribe`'s job, the way trunk-recorder users merge
@@ -139,10 +142,24 @@ first week.
 4. **On the box, with Frank's go-ahead** (takes the dongle via `sdr-mode`):
    run the scanner for an hour, check every WAV has its JSON and plays,
    compare the count with the listening page's history, and watch for OP25
-   audio underruns.
+   audio underruns. Measure what step 2 guessed: the 1 s no-frame timeout
+   and the 1 s window in which a talkgroup seen just before the audio may
+   label it; write time on the SD card; the counts by drop reason; how often
+   retune cuts and label disagreements happen.
 
 ## Consequences
 
+- Known limits of the recorder as built (step 2, 2026-12-01):
+  - On a retune, up to one poll (about 0.25–0.45 s) of the new call's
+    audio can land at the end of the previous file, and its radio ID can
+    be one poll stale: the terminal reports late.
+  - A transmission still in progress when the service stops is lost.
+  - No cap on one file's length: a stuck channel grows in memory at about
+    57 MB an hour.
+  - Files are written on the main loop; a write that stalls longer than
+    the timeout could end the next segment early.
+  - `grpaddr` is not used for labels: only the talkgroup and radio ID are
+    known to be cleared at the end of a transmission.
 - No files while another tenant holds the dongle. Consumers already treat
   the feed as intermittent (system map, "Intermittent feed").
 - The Icecast path changes only by one forwarded copy of each datagram.
