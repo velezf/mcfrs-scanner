@@ -49,6 +49,18 @@ class AudioScriptTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("icecast://source:pw@127.0.0.1:8100/mcfrs.mp3", self.args("ffmpeg") or [])
 
+    def test_pacer_tees_to_the_recorder_port_when_set(self):
+        # docs/adr/0004-per-call-audio-tap.md decision 1: mcfrs-calltap listens on loopback
+        r = self.run_script(ICECAST_PW="pw", OP25_AUDIO_PORT="23456", CALLTAP_PORT="23470")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.args("op25-pcm-pace"), ["--port", "23456", "--tee", "127.0.0.1:23470"])
+
+    def test_empty_recorder_port_means_no_tee(self):
+        # an audio.env from before ADR 0004 has no CALLTAP_PORT; empty must behave the same
+        r = self.run_script(ICECAST_PW="pw", OP25_AUDIO_PORT="23456", CALLTAP_PORT="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.args("op25-pcm-pace"), ["--port", "23456"])
+
     def test_missing_icecast_password_stops_before_starting_anything(self):
         r = self.run_script()
         self.assertNotEqual(r.returncode, 0)
