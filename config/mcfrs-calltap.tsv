@@ -1,0 +1,7 @@
+# mcfrs-calltap: talkgroups recorded to per-call WAV + JSON, one tgid per line.
+# docs/adr/0004-per-call-audio-tap.md decision 2: 7A1, 7A2, 7A3, 7A4 (Frank, 2026-11-30).
+# Names live in config/mcfrs.tsv. Narrower than mcfrs-whitelist.tsv on purpose.
+4000
+4005
+4010
+4015
