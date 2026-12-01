@@ -55,6 +55,43 @@ class Pacer:
         return chunk
 
 
+class Tee:
+    """Forward every datagram, unchanged and flags included, to a second UDP
+    address (mcfrs-calltap, docs/adr/0004-per-call-audio-tap.md). A failed send
+    is counted, never raised: the Icecast path must not depend on the recorder."""
+
+    def __init__(self, addr, sock=None):
+        self.addr = addr
+        self.sock = sock if sock is not None else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.errors = 0
+
+    def send(self, datagram):
+        try:
+            self.sock.sendto(datagram, self.addr)
+        except OSError as e:
+            if not self.errors:
+                sys.stderr.write("op25-pcm-pace: tee to %s:%d failed: %s (counting, not retrying)\n"
+                                 % (self.addr[0], self.addr[1], e))
+            self.errors += 1
+
+    def close(self):
+        self.sock.close()
+
+
+def handle_datagram(datagram, pacer, tee=None):
+    """One datagram from OP25: copy it to the tee first, then pace it."""
+    if tee is not None:
+        tee.send(datagram)
+    pacer.feed(datagram)
+
+
+def host_port(spec):
+    host, sep, port = spec.rpartition(":")
+    if not (sep and host and port.isdigit() and 0 < int(port) < 65536):
+        raise argparse.ArgumentTypeError("expected HOST:PORT (e.g. 127.0.0.1:23470), got %r" % spec)
+    return host, int(port)
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="UDP port OP25 sends PCM to")
@@ -62,6 +99,8 @@ def parse_args(argv):
     ap.add_argument("--rate", type=int, default=DEFAULT_RATE, help="PCM sample rate, Hz")
     ap.add_argument("--frame-ms", type=int, default=DEFAULT_FRAME_MS, help="output frame length, ms")
     ap.add_argument("--max-buffer-ms", type=int, default=1000, help="latency bound before dropping old audio")
+    ap.add_argument("--tee", type=host_port, default=None, metavar="HOST:PORT",
+                    help="also forward every datagram, unchanged, to this UDP address")
     return ap.parse_args(argv)
 
 
@@ -75,6 +114,9 @@ def main(argv=None):
     sock.bind((a.host, a.port))
     sock.setblocking(False)
     sys.stderr.write("op25-pcm-pace: listening on %s:%d, %d Hz, %d ms frames\n" % (a.host, a.port, a.rate, a.frame_ms))
+    tee = Tee(a.tee) if a.tee else None
+    if tee is not None:
+        sys.stderr.write("op25-pcm-pace: tee to %s:%d\n" % a.tee)
 
     out = sys.stdout.buffer
     next_t = time.monotonic()
@@ -83,7 +125,7 @@ def main(argv=None):
             r, _, _ = select.select([sock], [], [], max(0.0, next_t - time.monotonic()))
             if not r:
                 break
-            pacer.feed(sock.recv(MAX_DATAGRAM))
+            handle_datagram(sock.recv(MAX_DATAGRAM), pacer, tee)
         try:
             out.write(pacer.next_frame())
             out.flush()
