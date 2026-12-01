@@ -1,0 +1,566 @@
+#!/usr/bin/python3
+"""mcfrs-calltap — record each dispatch transmission as one WAV plus one JSON sidecar.
+
+Reads OP25's decoded audio from a loopback UDP port (the copy op25-pcm-pace --tee
+forwards: 8 kHz s16le mono PCM datagrams; a 2-byte datagram is a flag, 0 = DRAIN,
+1 = DROP) and polls the OP25 web terminal for the talkgroup and radio ID. A segment
+is one transmission: from the first frame after a boundary to the next DRAIN or
+DROP, a no-audio timeout, or a retune seen on the terminal (OP25 sends no DRAIN when
+it preempts). Unlabelled, encrypted, unlisted, short and all-silent segments are
+dropped and counted. Kept ones go to <spool>/<UTC day>/; the JSON is written after
+the WAV and is the ready marker. Day folders older than the retention are deleted.
+
+Design and file format: docs/adr/0004-per-call-audio-tap.md. Tests: tests/test_calltap.py.
+Stdlib only.
+"""
+import argparse
+import collections
+import datetime
+import json
+import os
+import pathlib
+import queue
+import re
+import select
+import signal
+import socket
+import sys
+import threading
+import time
+import urllib.request
+import wave
+
+RATE = 8000            # OP25's PCM_RATE (apps/sockaudio.py)
+BYTES_PER_SAMPLE = 2   # s16le mono
+FLAG_DRAIN = 0         # lib/op25_audio.h: play queued frames (end of a transmission)
+FLAG_DROP = 1          # lib/op25_audio.h: discard queued frames
+FLAG_REASONS = {FLAG_DRAIN: "drain", FLAG_DROP: "drop"}
+FORMAT_VERSION = 1     # of the JSON sidecar; ADR 0004 decision 3
+RETENTION_DAYS = 7     # ADR 0004 decision 4
+MAX_DATAGRAM = 65536
+TICK_S = 0.05          # main loop wakes at least this often to run timeouts
+PRUNE_EVERY_S = 3600
+
+
+def _int(v):
+    """OP25 JSON number -> int; None, junk and null -> 0 (OP25's 'none')."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _same_grant(tgid_a, freq_a, tgid_b, freq_b):
+    """Same talkgroup, and not on a different voice frequency (0 = frequency unknown)."""
+    return tgid_a == tgid_b and not (freq_a and freq_b and freq_a != freq_b)
+
+
+# ---------------------------------------------------------------- labels ----
+
+class Label:
+    """What the terminal said about one grant, seen while no segment was open."""
+
+    def __init__(self, tgid, tag, freq, now):
+        self.tgid = tgid
+        self.tag = tag
+        self.freq = freq
+        self.srcaddrs = []
+        self.encrypted = False
+        self.seen = now          # last time the terminal reported this talkgroup
+
+
+class Segment:
+    """One transmission: PCM plus the label the terminal gave it."""
+
+    def __init__(self, start, rate=RATE):
+        self.start = start               # arrival of the first frame
+        self.last = start                # arrival of the latest frame (timeout clock)
+        self.rate = rate
+        self.pcm = bytearray()
+        self.tgid = None
+        self.tag = ""
+        self.freq = 0
+        self.confirmed = False           # label reported while open, not only before the audio
+        self.seed_srcaddrs = []          # radios reported before the first frame
+        self.seed_encrypted = False
+        self.live_srcaddrs = []          # radios reported while open
+        self.live_encrypted = False
+        self.label_conflict = []         # talkgroups a stale pre-audio label claimed
+        self.end_reason = None
+
+    @property
+    def samples(self):
+        return len(self.pcm) // BYTES_PER_SAMPLE
+
+    @property
+    def duration_s(self):
+        return self.samples / self.rate   # from samples: Phase II frames arrive in bursts
+
+    @property
+    def end(self):
+        return self.start + self.duration_s
+
+    @property
+    def srcaddrs(self):
+        # A radio heard while the audio flowed beats one seen only before it: after a
+        # quick reply on the same talkgroup the lagging pre-audio view can still carry
+        # the previous speaker.
+        return list(self.live_srcaddrs or self.seed_srcaddrs)
+
+    @property
+    def srcaddr(self):
+        s = self.srcaddrs
+        return s[0] if s else 0
+
+    @property
+    def encrypted(self):
+        return self.seed_encrypted or self.live_encrypted
+
+    def seed(self, label):
+        self.tgid, self.tag, self.freq = label.tgid, label.tag, label.freq
+        self.seed_srcaddrs = list(label.srcaddrs)
+        self.seed_encrypted = label.encrypted
+
+    def relabel(self, tgid, tag, freq):
+        if self.tgid is not None and self.tgid != tgid:
+            self.label_conflict.append(self.tgid)
+        self.tgid, self.tag, self.freq = tgid, tag, freq
+        self.seed_srcaddrs, self.seed_encrypted = [], False
+        self.confirmed = True
+
+
+# ------------------------------------------------------------- segmenter ----
+
+class Segmenter:
+    """Pure core: datagrams and terminal replies in, finished segments out. Time is passed in.
+
+    feed(), observe() and tick() each first close a segment whose audio timed out, then
+    return the segments that finished and passed the filters. Dropped ones are counted
+    in .dropped by reason (unlabelled, encrypted, unlisted, short, silent).
+
+    Labels: the terminal lags the audio by up to a poll. A talkgroup reported since the
+    last boundary, with no null after it and within seed_s of the first frame, seeds the
+    segment provisionally. The first report while open confirms it, or, if it differs,
+    replaces it (the seed was the previous grant; kept in label_conflict). Once
+    confirmed, a different talkgroup or voice frequency cuts the segment (retune).
+    Within one reply, change_freq is folded before trunk_update whatever order OP25
+    sends them in (it sends trunk_update first).
+    """
+
+    def __init__(self, talkgroups, timeout_s=1.0, min_s=0.4, seed_s=1.0, rate=RATE):
+        self.talkgroups = frozenset(talkgroups)
+        self.timeout_s = timeout_s       # no frame this long -> the DRAIN was lost
+        self.min_samples = int(round(min_s * rate))
+        self.seed_s = seed_s             # a label seen this soon before the first frame is its label
+        self.rate = rate
+        self.dropped = collections.Counter()
+        self._seg = None                 # the open segment
+        self._next = None                # Label seen since the last boundary, for the next segment
+
+    # --- inputs ---------------------------------------------------------------
+
+    def feed(self, datagram, now):
+        out = self.tick(now)
+        n = len(datagram)
+        if n == 2:
+            flag = int.from_bytes(datagram, "little", signed=True)
+            if self._seg is not None and flag in FLAG_REASONS:
+                out += self._close(FLAG_REASONS[flag])
+            return out                   # extra flags, and values OP25 does not define, are ignored
+        if n < 2 or n % BYTES_PER_SAMPLE:
+            return out                   # not whole samples
+        if self._seg is None:
+            self._open(now)
+        self._seg.pcm += datagram
+        self._seg.last = now
+        return out
+
+    def observe(self, objs, now):
+        """Fold one terminal reply (list of json_type objects) in. [] means no news, not idle."""
+        out = self.tick(now)
+        objs = [o for o in objs or [] if isinstance(o, dict)]
+        # OP25 lists trunk_update before change_freq (rx.py process_qmsg 'update'). Fold the
+        # talkgroup first, so a radio ID attaches to the grant it came with: otherwise the
+        # first reply's radio has no talkgroup yet, and on a retune it lands on the old call.
+        objs.sort(key=lambda o: o.get("json_type") != "change_freq")
+        for o in objs:
+            jt = o.get("json_type")
+            if jt == "change_freq":
+                tgid = _int(o.get("tgid"))
+                if tgid:
+                    out += self._see_talkgroup(tgid, o.get("tag") or "", _int(o.get("freq")), now)
+                elif self._seg is None:
+                    self._next = None    # between grants: an older label must not seed the next segment
+                # null while open: OP25 clears it at the end of a transmission; never relabel or close
+            elif jt == "trunk_update":
+                self._see_unit(_int(o.get("srcaddr")), bool(_int(o.get("encrypted"))))
+        return out
+
+    def tick(self, now):
+        if self._seg is not None and now - self._seg.last >= self.timeout_s:
+            return self._close("timeout")
+        return []
+
+    # --- internals ------------------------------------------------------------
+
+    def _see_talkgroup(self, tgid, tag, freq, now):
+        seg, nxt = self._seg, self._next
+        if seg is None:
+            if nxt is not None and _same_grant(nxt.tgid, nxt.freq, tgid, freq):
+                nxt.seen, nxt.tag = now, tag or nxt.tag
+            else:
+                self._next = Label(tgid, tag, freq, now)
+            return []
+        if seg.tgid is None:
+            seg.tgid, seg.tag, seg.freq, seg.confirmed = tgid, tag, freq, True
+        elif _same_grant(seg.tgid, seg.freq, tgid, freq):
+            seg.confirmed = True
+            seg.tag, seg.freq = tag or seg.tag, freq or seg.freq
+        elif not seg.confirmed:
+            seg.relabel(tgid, tag, freq)     # the pre-audio label was the previous grant, still on the lagging terminal
+        else:
+            out = self._close("retune")      # a confirmed label changed under open audio: no DRAIN on a retune
+            self._next = Label(tgid, tag, freq, now)
+            return out
+        return []
+
+    def _see_unit(self, srcaddr, encrypted):
+        seg, nxt = self._seg, self._next
+        if seg is not None:
+            srcs = seg.live_srcaddrs
+            seg.live_encrypted = seg.live_encrypted or encrypted
+        elif nxt is not None:
+            srcs = nxt.srcaddrs
+            nxt.encrypted = nxt.encrypted or encrypted
+        else:
+            return                       # no talkgroup to attach a radio or encryption to
+        if srcaddr and srcaddr not in srcs:   # 0 = OP25 cleared it at the end of a transmission
+            srcs.append(srcaddr)
+
+    def _open(self, now):
+        seg = Segment(now, self.rate)
+        nxt = self._next
+        if nxt is not None and now - nxt.seen <= self.seed_s:
+            seg.seed(nxt)
+        self._next = None
+        self._seg = seg
+
+    def _close(self, reason):
+        seg, self._seg, self._next = self._seg, None, None
+        seg.end_reason = reason
+        why = self._reject(seg)
+        if why:
+            self.dropped[why] += 1
+            return []
+        return [seg]
+
+    def _reject(self, seg):
+        if seg.tgid is None:
+            return "unlabelled"
+        if seg.encrypted:
+            return "encrypted"
+        if seg.tgid not in self.talkgroups:
+            return "unlisted"
+        if seg.samples < self.min_samples:
+            return "short"
+        if seg.pcm.count(0) == len(seg.pcm):
+            return "silent"
+        return None
+
+
+# -------------------------------------------------------- talkgroup list ----
+
+def load_talkgroups(lines):
+    """One talkgroup ID per line; '#' starts a comment; extra tab-separated columns ignored."""
+    ids = set()
+    for no, line in enumerate(lines, 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if not words[0].isdigit():
+            raise ValueError("line %d: not a talkgroup ID: %r" % (no, words[0]))
+        ids.add(int(words[0]))
+    return ids
+
+
+# ---------------------------------------------------------------- writer ----
+
+def _utc(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+
+
+def _iso(t):
+    return _utc(t).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def sidecar(seg, clock_offset=0.0):
+    """The JSON ready marker's content (ADR 0004 decision 3)."""
+    start = seg.start + clock_offset
+    return {
+        "version": FORMAT_VERSION,
+        "tgid": seg.tgid,
+        "tag": seg.tag,
+        "srcaddr": seg.srcaddr,
+        "srcaddrs": seg.srcaddrs,
+        "start": _iso(start),
+        "end": _iso(start + seg.duration_s),
+        "duration_s": round(seg.duration_s, 3),
+        "samples": seg.samples,
+        "end_reason": seg.end_reason,
+        "label_conflict": list(seg.label_conflict),
+    }
+
+
+def _unlink_quietly(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _fsync_dir(path):
+    """Make a rename durable. Best effort: not every filesystem allows it."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path, write):
+    """write(fileobj) to a hidden temp name beside `path`, fsync, then rename into place."""
+    tmp = path.with_name("." + path.name + ".tmp")
+    try:
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640), "wb") as f:
+            write(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink_quietly(tmp)
+        raise
+    _fsync_dir(path.parent)
+
+
+def _write_wav(f, seg):
+    with wave.open(f, "wb") as w:        # 8 kHz s16le mono exactly as OP25 sent it
+        w.setnchannels(1)
+        w.setsampwidth(BYTES_PER_SAMPLE)
+        w.setframerate(seg.rate)
+        w.writeframes(bytes(seg.pcm))
+
+
+def write_segment(spool, seg, clock_offset=0.0):
+    """Write <spool>/<UTC day>/<stem>.wav, then <stem>.json. Returns (wav path, json path).
+
+    seg.start + clock_offset is the wall-clock start (the recorder runs its segmenter on
+    the monotonic clock). If either write fails, neither file is left behind.
+    """
+    start = _utc(seg.start + clock_offset)
+    day = pathlib.Path(spool) / start.strftime("%Y-%m-%d")
+    day.mkdir(mode=0o750, parents=True, exist_ok=True)
+    base = "%s_%d_%d" % (start.strftime("%Y%m%dT%H%M%SZ"), seg.tgid, seg.srcaddr)
+    stem, n = base, 0
+    while (day / (stem + ".wav")).exists() or (day / (stem + ".json")).exists():
+        n += 1
+        stem = "%s-%d" % (base, n)       # two transmissions in one second
+    wav_path, json_path = day / (stem + ".wav"), day / (stem + ".json")
+    _atomic_write(wav_path, lambda f: _write_wav(f, seg))
+    meta = (json.dumps(sidecar(seg, clock_offset), indent=1) + "\n").encode()
+    try:
+        _atomic_write(json_path, lambda f: f.write(meta))
+    except BaseException:
+        _unlink_quietly(wav_path)        # a WAV without its marker is never read; do not leave it
+        raise
+    return wav_path, json_path
+
+
+# ------------------------------------------------------------- retention ----
+
+DAY_NAME = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def prune(spool, now, days=RETENTION_DAYS):
+    """Delete day folders whose whole UTC day ended more than `days` ago; return how many went.
+
+    Files are therefore kept between `days` and `days` + 1 days. Only real directories
+    named YYYY-MM-DD directly in `spool`, and the files directly in them, are touched:
+    symlinks, other names and anything nested are left alone.
+    """
+    cutoff = now - days * 86400
+    try:
+        entries = list(os.scandir(spool))
+    except FileNotFoundError:
+        return 0
+    removed = 0
+    for e in entries:
+        if not DAY_NAME.fullmatch(e.name) or not e.is_dir(follow_symlinks=False):
+            continue
+        try:
+            day = datetime.datetime.strptime(e.name, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+        if (day + datetime.timedelta(days=1)).timestamp() > cutoff:
+            continue
+        for f in os.scandir(e.path):
+            if f.is_symlink() or f.is_file(follow_symlinks=False):
+                _unlink_quietly(f.path)
+        try:
+            os.rmdir(e.path)
+            removed += 1
+        except OSError:
+            pass                         # something unexpected is left inside: a human's call
+    return removed
+
+
+# ------------------------------------------------------------------- cli ----
+
+def port(s):
+    v = int(s)
+    if not 1 <= v <= 65535:
+        raise argparse.ArgumentTypeError("port must be 1-65535, not %d" % v)
+    return v
+
+
+def positive(s):
+    v = int(s)
+    if v < 1:
+        raise argparse.ArgumentTypeError("must be at least 1, not %d" % v)
+    return v
+
+
+def non_negative(s):
+    v = int(s)
+    if v < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more, not %d" % v)
+    return v
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--listen-port", type=port, required=True,
+                    help="UDP port the audio copy arrives on (op25-pcm-pace --tee)")
+    ap.add_argument("--host", default="127.0.0.1", help="bind address (loopback only by default)")
+    ap.add_argument("--op25-url", default="http://127.0.0.1:8090/", help="OP25 http terminal (rx.py -l http:...)")
+    ap.add_argument("--talkgroups", default="/etc/mcfrs-scanner/mcfrs-calltap.tsv",
+                    help="talkgroups to record, one ID per line")
+    ap.add_argument("--spool", default="/var/lib/mcfrs-scanner/calls", help="per-UTC-day folders of WAV + JSON")
+    ap.add_argument("--poll-ms", type=positive, default=250, help="OP25 terminal poll period")
+    ap.add_argument("--timeout-ms", type=positive, default=1000,
+                    help="no audio this long closes the segment (a lost DRAIN)")
+    ap.add_argument("--min-ms", type=non_negative, default=400, help="shorter segments are dropped")
+    ap.add_argument("--retention-days", type=positive, default=RETENTION_DAYS, help="delete day folders older than this")
+    return ap.parse_args(argv)
+
+
+def log(msg):
+    sys.stderr.write("mcfrs-calltap: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def poll_op25(url, timeout=2.0):
+    """One `update` request to the OP25 terminal, as bin/mcfrs-ui does. Returns the reply list."""
+    body = json.dumps([{"command": "update", "arg1": 0, "arg2": 0}]).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        objs = json.loads(r.read().decode())
+    return objs if isinstance(objs, list) else []
+
+
+def poll_forever(url, period, replies):
+    """Poller thread: put (monotonic time, reply) on `replies`. The terminal holds a request ~0.2 s."""
+    up = None
+    while True:
+        t0 = time.monotonic()
+        try:
+            objs, ok = poll_op25(url), True
+        except Exception:
+            objs, ok = [], False
+        if ok != up:
+            log("OP25 terminal %s %s" % (url, "reachable" if ok else "unreachable"))
+            up = ok
+        if objs:
+            replies.put((time.monotonic(), objs))
+        time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+
+def summary(seg, stats):
+    dropped = ", ".join("%s %d" % kv for kv in sorted(seg.dropped.items())) or "none"
+    return "since start: written %d, write failures %d, dropped: %s" % (
+        stats["written"], stats["write_failed"], dropped)
+
+
+def main(argv=None):
+    a = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        with open(a.talkgroups) as f:
+            talkgroups = load_talkgroups(f)
+    except (OSError, ValueError) as e:
+        log("cannot read talkgroups from %s: %s" % (a.talkgroups, e))
+        return 2
+    if not talkgroups:
+        log("no talkgroups in %s: nothing would be recorded" % a.talkgroups)
+        return 2
+    seg = Segmenter(talkgroups, timeout_s=a.timeout_ms / 1000.0, min_s=a.min_ms / 1000.0)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((a.host, a.listen_port))
+    sock.setblocking(False)
+    replies = queue.Queue()
+    threading.Thread(target=poll_forever, args=(a.op25_url, a.poll_ms / 1000.0, replies), daemon=True).start()
+    log("listening on %s:%d, polling %s every %d ms, talkgroups %s, spool %s, keeping %d days" % (
+        a.host, a.listen_port, a.op25_url, a.poll_ms, sorted(talkgroups), a.spool, a.retention_days))
+
+    stats = collections.Counter()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # systemd stop: still log the counts
+    try:
+        record_forever(a, seg, sock, replies, stats)
+    finally:
+        log("%s; stopping" % summary(seg, stats))
+
+
+def record_forever(a, seg, sock, replies, stats):
+    """The I/O loop: terminal replies and datagrams into the segmenter, finished segments to disk."""
+    next_prune = time.monotonic()
+    while True:
+        if time.monotonic() >= next_prune:
+            try:
+                gone = prune(a.spool, time.time(), a.retention_days)
+            except OSError as e:
+                gone = 0
+                log("prune failed: %s" % e)
+            log("%s; pruned %d day folders" % (summary(seg, stats), gone))
+            next_prune = time.monotonic() + PRUNE_EVERY_S
+        readable, _, _ = select.select([sock], [], [], TICK_S)
+        done = []
+        while True:
+            try:
+                t, objs = replies.get_nowait()
+            except queue.Empty:
+                break
+            done += seg.observe(objs, t)
+        while readable:
+            try:
+                data = sock.recv(MAX_DATAGRAM)
+            except BlockingIOError:
+                break
+            done += seg.feed(data, time.monotonic())
+        done += seg.tick(time.monotonic())
+        for s in done:
+            try:
+                wav_path, _ = write_segment(a.spool, s, clock_offset=time.time() - time.monotonic())
+            except OSError as e:
+                stats["write_failed"] += 1
+                log("write failed (tg %d, %.1f s): %s" % (s.tgid, s.duration_s, e))
+                continue
+            stats["written"] += 1
+            log("wrote %s/%s (%.1f s, %s)" % (wav_path.parent.name, wav_path.name, s.duration_s, s.end_reason))
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
