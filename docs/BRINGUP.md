@@ -71,6 +71,10 @@
 - [x] Stream plays on a phone on the LAN — 2026-09-03, Frank: "working great".
 - [~] `sdr-mode` round-trip: 2 of 5 done 2026-09-02, both clean (I-Gate reconnected
       to APRS-IS each time; scanner + audio came up together, `NRestarts=0`).
+- [x] Per-call recorder (ADR 0004 step 4) — 2026-12-01 23:44Z, one hour on 7A1–7A4:
+      98 transmissions, every WAV with its JSON and playable, 37 conversations against
+      the listening page's 38, no restarts. Numbers and the timeout/label-window
+      verdicts: `adr/0004-per-call-audio-tap.md`, "Step 4 results".
 - [ ] Survives reboot in the chosen default mode
 - [ ] I-Gate still verified on aprs.fi after switching back
 

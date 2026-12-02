@@ -1,6 +1,8 @@
 # ADR 0004 — Per-call audio tap: one WAV and one JSON per dispatch transmission
 
-Status: PROPOSED 2026-11-30. `docs/PLAN.md` phase 7 step 2. This repo owns
+Status: ACCEPTED 2026-12-02: built (steps 1–3) and verified on the box
+(step 4, "Step 4 results" below). Proposed 2026-11-30. `docs/PLAN.md`
+phase 7 step 2. This repo owns
 the format below (`mcfrs-incidents/docs/adr/0002-system-architecture.md`,
 "Roles and owned contracts"); `mcfrs-dispatch-transcribe` reads it.
 
@@ -147,6 +149,50 @@ first week.
    label it; write time on the SD card; the counts by drop reason; how often
    retune cuts and label disagreements happen.
 
+## Step 4 results (2026-12-01 23:44Z to 2026-12-02 01:04Z, on the box)
+
+Installed with `bin/install-on-box.sh` from `3427f32`, then
+`sdr-mode scanner`; OP25 locked on the control channel (NAC 0x8E2). One
+hour recorded, then a 15-minute measurement run (below), then
+`sdr-mode off`. Aggregates only; the files stay on the box.
+
+- **Files:** 98 transmissions in the hour (7A1 Ops 1: 54, 7A2 Disp: 44;
+  7A3 and 7A4 silent). Every WAV has its JSON, decodes with ffmpeg and
+  holds the JSON's sample count. No temporary files left; folders 0750,
+  files 0640, owner `rocketman`.
+- **Lengths:** 0.54 to 15.5 s, median 4.1 s, 90 % under 10.2 s; 7.9 min of
+  audio, 7.6 MB in the hour (an evening hour).
+- **Boundaries:** all 98 ended on DRAIN: no timeout, retune or DROP ends,
+  no label disagreements. Back-to-back transmissions on one talkgroup as
+  little as 0.013 s apart were split correctly. A computed end can run up
+  to 0.07 s past the next file's start (end = start + duration, and frames
+  arrive in bursts).
+- **Radio IDs:** one 0.6 s file has none; two files have two.
+- **Against the listening page** (its state saved every 30 s; both grouped
+  the page's way, same talkgroup again within 30 s): 38 conversations on
+  the page, 37 recorded. The two the recorder lacks were 0–1 s long; the
+  one the page lacks was 4.4 s.
+- **Dropped in the hour:** unlabelled 19, short 7, unlisted 2. The
+  measurement run (the installed recorder with every closed segment
+  logged and nothing written, 15 min) kept 28, and dropped two unlabelled
+  segments of 0.08 s each (four frames, no radio ID) and one short one of
+  0.16 s. Unlabelled is checked before short, so fragments count as
+  unlabelled; the hour's 19 were counted, not measured one by one.
+- **Timeout (1 s): kept.** It never split a transmission; its only work
+  was closing 0.08–0.16 s fragments that had no DRAIN.
+- **Pre-audio label window (1 s): kept.** All 28 kept segments of the
+  measurement run had their talkgroup reported while the audio was open
+  (22 also before it), so the window never decided a label alone.
+- **SD card:** writing a 20 s WAV (320 KB, fsync, rename, folder fsync)
+  takes 37 ms median, 45 ms worst of 30.
+- **Underruns:** none seen. No unit restarted; the pacer and ffmpeg logged
+  no warnings. OP25 writes nothing to the journal beyond its start line,
+  so its own view was not checked.
+- **Exact zeros:** in the 28 kept segments of the measurement run, a median
+  16 % of samples are exactly zero. Whether these are frames that failed
+  error correction (sent as zeros) or quiet passages was not determined;
+  it matters for the transcription bake-off.
+
 ## Consequences
 
 - Known limits of the recorder as built (step 2, 2026-12-01):
@@ -157,7 +203,13 @@ first week.
   - No cap on one file's length: a stuck channel grows in memory at about
     57 MB an hour.
   - Files are written on the main loop; a write that stalls longer than
-    the timeout could end the next segment early.
+    the timeout could end the next segment early. Measured writes take
+    about 40 ms (step 4).
+  - Old files are deleted only while the recorder runs (at start, then
+    hourly). With the scanner off they stay until its next start.
+  - Drops are counted, not logged with their length, and unlabelled is
+    checked before short, so the counts do not separate fragments from
+    lost transmissions (step 4).
   - `grpaddr` is not used for labels: only the talkgroup and radio ID are
     known to be cleared at the end of a transmission.
 - No files while another tenant holds the dongle. Consumers already treat

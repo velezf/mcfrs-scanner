@@ -60,7 +60,7 @@ must produce silence, logged not heard).
 recent conversations, the player. `UI.md`. Radio-ID aliases are learned
 from the air into `/etc/mcfrs-scanner/radio-ids.tsv`.
 
-## Phase 7 — dispatch to data (IN PROGRESS: step 1 done, step 2 building)
+## Phase 7 — dispatch to data (IN PROGRESS: steps 1–2 done)
 
 Feeds `mcfrs-incidents` now that Everbridge is unavailable (its ADR 0001).
 Each step ends at a gate Frank clears.
@@ -76,8 +76,17 @@ Each step ends at a gate Frank clears.
    Design and build sequence: `adr/0004-per-call-audio-tap.md` (PROPOSED
    2026-11-30). Build steps 1 (`op25-pcm-pace --tee`) and 2
    (`bin/mcfrs-calltap`, built by worktree stream `calltap-core`, CLOSED
-   after integration) landed 2026-12-01; step 3 (unit, install, port)
-   is written; step 4 runs on the box with Frank's go-ahead.
+   after integration) and 3 (unit, install, port) landed 2026-12-01;
+   step 4 verified it on the box (COMPLETED 2026-12-02, ADR 0004 "Step 4
+   results"). Follow-ups, each small:
+   - Log every dropped segment with its reason and length (no radio IDs)
+     and check short before unlabelled, so the drop counts mean what they
+     say.
+   - Delete expired day folders on a timer too, so the 7 days hold while
+     the scanner is off.
+   - `bin/mcfrs-ui` `Tracker`: the `grpaddr` fallback never applies. OP25
+     lists `trunk_update` before `change_freq`, and `change_freq`'s null
+     talkgroup overwrites it (found 2026-12-01).
 3. Transcription, matching and the engine bake-off live in
    `mcfrs-dispatch-transcribe` (its ADRs 0001–0002); its `docs/RESUME.md`
    holds that plan.
