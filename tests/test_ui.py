@@ -17,10 +17,13 @@ def load():
 
 
 def op25(tgid=0, tag="", srcaddr=0, grpaddr=0, encrypted=0, freq=0):
-    """Shape of one poll of OP25's http terminal (json_type list)."""
+    """Shape of one poll of OP25's http terminal (json_type list), in OP25's order:
+    rx.py process_qmsg 'update' appends trunk_update, then change_freq, then rx_update
+    (read on the box, gr310 @ 5b58335, 2026-11-30; docs/adr/0004-per-call-audio-tap.md)."""
     return [
-        {"json_type": "change_freq", "tgid": tgid or None, "tag": tag, "freq": freq, "tdma": None},
         {"json_type": "trunk_update", "srcaddr": srcaddr, "grpaddr": grpaddr, "encrypted": encrypted, "nac": 2274},
+        {"json_type": "change_freq", "tgid": tgid or None, "tag": tag, "freq": freq, "tdma": None},
+        {"json_type": "rx_update", "error": None, "fine_tune": 0, "files": []},
     ]
 
 
@@ -100,6 +103,18 @@ class TrackerTests(unittest.TestCase):
         self.t.observe(op25(4000, "MCFR 7A1 Ops 1", srcaddr=2, grpaddr=4000), now=100.5)
         self.assertEqual(self.t.current()["tgid"], 4000)
         self.assertEqual([h["tgid"] for h in self.t.history()], [4005])
+
+    def test_grpaddr_names_the_call_when_change_freq_has_no_talkgroup(self):
+        # change_freq carries the talkgroup of the last retune; trunk_update's grpaddr
+        # comes from the call itself (apps/trunking.py) and is the fallback
+        self.t.observe(op25(0, "", srcaddr=2501234, grpaddr=4005), now=100.0)
+        c = self.t.current()
+        self.assertIsNotNone(c)
+        self.assertEqual((c["tgid"], c["radios"]), (4005, [2501234]))
+
+    def test_change_freq_talkgroup_wins_over_grpaddr(self):
+        self.t.observe(op25(4005, "MCFR 7A2 Disp", srcaddr=1, grpaddr=4000), now=100.0)
+        self.assertEqual(self.t.current()["tgid"], 4005)
 
     def test_srcaddr_zero_does_not_add_a_radio(self):
         self.t.observe(op25(4005, "MCFR 7A2 Disp", srcaddr=0, grpaddr=4005), now=100.0)
