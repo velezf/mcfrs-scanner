@@ -79,11 +79,11 @@ Each step ends at a gate Frank clears.
    after integration) and 3 (unit, install, port) landed 2026-12-01;
    step 4 verified it on the box (COMPLETED 2026-12-02, ADR 0004 "Step 4
    results"). Follow-ups, each small:
-   - Log every dropped segment with its reason and length (no radio IDs)
-     and check short before unlabelled, so the drop counts mean what they
-     say.
-   - Delete expired day folders on a timer too, so the 7 days hold while
-     the scanner is off.
+   - Done 2026-12-02 (stream `calltap-followups`): every dropped segment
+     is logged with its reason and length (no radio IDs), short checked
+     first.
+   - Done 2026-12-02 (same stream): expired day folders are deleted by an
+     hourly timer too, so the 7 days hold while the scanner is off.
    - `bin/mcfrs-ui` `Tracker`: the `grpaddr` fallback never applies. OP25
      lists `trunk_update` before `change_freq`, and `change_freq`'s null
      talkgroup overwrites it (found 2026-12-01).

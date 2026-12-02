@@ -6,9 +6,12 @@ forwards: 8 kHz s16le mono PCM datagrams; a 2-byte datagram is a flag, 0 = DRAIN
 1 = DROP) and polls the OP25 web terminal for the talkgroup and radio ID. A segment
 is one transmission: from the first frame after a boundary to the next DRAIN or
 DROP, a no-audio timeout, or a retune seen on the terminal (OP25 sends no DRAIN when
-it preempts). Unlabelled, encrypted, unlisted, short and all-silent segments are
-dropped and counted. Kept ones go to <spool>/<UTC day>/; the JSON is written after
-the WAV and is the ready marker. Day folders older than the retention are deleted.
+it preempts). Short, unlabelled, encrypted, unlisted and all-silent segments are
+dropped, counted, and logged one line each (reason, length, talkgroup, end reason;
+never the radio ID). Kept ones go to <spool>/<UTC day>/; the JSON is written after
+the WAV and is the ready marker. Day folders older than the retention are deleted,
+hourly while recording; --prune-only does just that and exits (the timer runs it, so
+the retention holds while the scanner is off).
 
 Design and file format: docs/adr/0004-per-call-audio-tap.md. Tests: tests/test_calltap.py.
 Stdlib only.
@@ -129,6 +132,10 @@ class Segment:
         self.confirmed = True
 
 
+# A dropped segment as the log reports it. No radio ID: drops are logged, radio IDs never are.
+Drop = collections.namedtuple("Drop", "reason duration_s tgid end_reason")
+
+
 # ------------------------------------------------------------- segmenter ----
 
 class Segmenter:
@@ -136,7 +143,8 @@ class Segmenter:
 
     feed(), observe() and tick() each first close a segment whose audio timed out, then
     return the segments that finished and passed the filters. Dropped ones are counted
-    in .dropped by reason (unlabelled, encrypted, unlisted, short, silent).
+    in .dropped by reason (short, unlabelled, encrypted, unlisted, silent: the first
+    that applies, in that order) and kept as Drop records until take_drops().
 
     Labels: the terminal lags the audio by up to a poll. A talkgroup reported since the
     last boundary, with no null after it and within seed_s of the first frame, seeds the
@@ -154,6 +162,7 @@ class Segmenter:
         self.seed_s = seed_s             # a label seen this soon before the first frame is its label
         self.rate = rate
         self.dropped = collections.Counter()
+        self._drops = []                 # Drop records not yet taken by the I/O loop
         self._seg = None                 # the open segment
         self._next = None                # Label seen since the last boundary, for the next segment
 
@@ -200,6 +209,11 @@ class Segmenter:
         if self._seg is not None and now - self._seg.last >= self.timeout_s:
             return self._close("timeout")
         return []
+
+    def take_drops(self):
+        """The Drop records since the last call, oldest first; the list is emptied."""
+        drops, self._drops = self._drops, []
+        return drops
 
     # --- internals ------------------------------------------------------------
 
@@ -251,18 +265,21 @@ class Segmenter:
         why = self._reject(seg)
         if why:
             self.dropped[why] += 1
+            self._drops.append(Drop(why, seg.duration_s, seg.tgid, reason))
             return []
         return [seg]
 
     def _reject(self, seg):
+        # Short first: a fragment of a few frames usually has no label yet, and counting
+        # it as unlabelled would hide it among transmissions that lost theirs (step 4).
+        if seg.samples < self.min_samples:
+            return "short"
         if seg.tgid is None:
             return "unlabelled"
         if seg.encrypted:
             return "encrypted"
         if seg.tgid not in self.talkgroups:
             return "unlisted"
-        if seg.samples < self.min_samples:
-            return "short"
         if seg.pcm.count(0) == len(seg.pcm):
             return "silent"
         return None
@@ -407,7 +424,11 @@ def prune(spool, now, days=RETENTION_DAYS):
             continue
         if (day + datetime.timedelta(days=1)).timestamp() > cutoff:
             continue
-        for f in os.scandir(e.path):
+        try:
+            files = list(os.scandir(e.path))
+        except FileNotFoundError:
+            continue                     # another pruner (the recorder's or the timer's) got there first
+        for f in files:
             if f.is_symlink() or f.is_file(follow_symlinks=False):
                 _unlink_quietly(f.path)
         try:
@@ -443,8 +464,11 @@ def non_negative(s):
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--listen-port", type=port, required=True,
-                    help="UDP port the audio copy arrives on (op25-pcm-pace --tee)")
+    job = ap.add_mutually_exclusive_group(required=True)   # one job per run: record, or prune once
+    job.add_argument("--listen-port", type=port,
+                     help="record: UDP port the audio copy arrives on (op25-pcm-pace --tee)")
+    job.add_argument("--prune-only", action="store_true",
+                     help="delete expired day folders from --spool, then exit; needs nothing else")
     ap.add_argument("--host", default="127.0.0.1", help="bind address (loopback only by default)")
     ap.add_argument("--op25-url", default="http://127.0.0.1:8090/", help="OP25 http terminal (rx.py -l http:...)")
     ap.add_argument("--talkgroups", default="/etc/mcfrs-scanner/mcfrs-calltap.tsv",
@@ -495,8 +519,21 @@ def summary(seg, stats):
         stats["written"], stats["write_failed"], dropped)
 
 
+def prune_once(a):
+    """--prune-only: one pass over the spool (mcfrs-calltap-prune.timer). 0 = done, 1 = failed."""
+    try:
+        gone = prune(a.spool, time.time(), a.retention_days)
+    except OSError as e:
+        log("prune failed: %s" % e)
+        return 1
+    log("pruned %d day folders older than %d days from %s" % (gone, a.retention_days, a.spool))
+    return 0
+
+
 def main(argv=None):
     a = parse_args(sys.argv[1:] if argv is None else argv)
+    if a.prune_only:
+        return prune_once(a)
     try:
         with open(a.talkgroups) as f:
             talkgroups = load_talkgroups(f)
@@ -551,6 +588,9 @@ def record_forever(a, seg, sock, replies, stats):
                 break
             done += seg.feed(data, time.monotonic())
         done += seg.tick(time.monotonic())
+        for d in seg.take_drops():
+            log("dropped %s (%.2f s, tg %s, %s)" % (
+                d.reason, d.duration_s, "none" if d.tgid is None else d.tgid, d.end_reason))
         for s in done:
             try:
                 wav_path, _ = write_segment(a.spool, s, clock_offset=time.time() - time.monotonic())

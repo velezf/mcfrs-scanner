@@ -1,0 +1,15 @@
+[Unit]
+Description=Hourly prune of the MCFRS per-call spool, scanner on or off
+
+[Timer]
+# Hourly: a day folder expires at a UTC midnight, so this bounds how long an
+# expired folder outstays the retention to about an hour, the same cadence as the
+# recorder's own prune (PRUNE_EVERY_S in bin/mcfrs-calltap). One short Python run
+# an hour costs next to nothing; a daily run would let a folder overstay a day.
+OnCalendar=hourly
+# A run missed while the box was off happens at the next boot.
+Persistent=true
+
+[Install]
+# Enabled by bin/install-on-box.sh in every mode, unlike the recorder.
+WantedBy=timers.target

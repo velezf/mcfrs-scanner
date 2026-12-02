@@ -21,7 +21,8 @@ sed -i 's#\tmcfrs.tsv\t#\t/etc/mcfrs-scanner/mcfrs.tsv\t#; s#\tmcfrs-whitelist.t
 
 install -m 0755 bin/sdr-mode bin/mcfrs-audio bin/op25-pcm-pace bin/mcfrs-ui bin/mcfrs-calltap /usr/local/bin/
 install -m 0644 systemd/mcfrs-scanner.service systemd/mcfrs-audio.service systemd/mcfrs-ui.service \
-    systemd/mcfrs-calltap.service /etc/systemd/system/
+    systemd/mcfrs-calltap.service systemd/mcfrs-calltap-prune.service systemd/mcfrs-calltap-prune.timer \
+    /etc/systemd/system/
 
 # Icecast: source password from audio.env; Debian's unit needs ENABLE=true on older packages.
 PW=$(sed -n 's/^ICECAST_PW=//p' /etc/mcfrs-scanner/audio.env)
@@ -43,4 +44,6 @@ systemctl restart mcfrs-ui
 # The per-call recorder follows the scanner (WantedBy=), so this does not start it now.
 # Its spool is made by the unit's StateDirectory=. `systemctl disable mcfrs-calltap` stops recording.
 systemctl enable mcfrs-calltap
+# Expired day folders go hourly in every mode, not only while the recorder runs (ADR 0004 decision 4).
+systemctl enable --now mcfrs-calltap-prune.timer
 echo "installed. switch with: sdr-mode scanner | sdr-mode igate | sdr-mode   page: http://$(hostname):8095/"

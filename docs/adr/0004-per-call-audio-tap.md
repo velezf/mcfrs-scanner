@@ -115,7 +115,8 @@ metadata; cutting on DRAIN does not need it.)
      same-talkgroup pieces a few seconds apart. Keeping transmissions
      separate keeps a radio ID per voice, which its ADR 0003 wants.
 4. **Retention: 7 days** (Frank, 2026-11-30). Older files are deleted on
-   the box. The corpus for the bake-off is copied out to
+   the box, by the recorder while it runs and by an hourly timer in every
+   mode (`systemd/mcfrs-calltap-prune.timer`). The corpus for the bake-off is copied out to
    `mcfrs-dispatch-transcribe`'s gitignored `corpus/`, not kept here.
 5. **Privacy.** The spool is owned by `rocketman`, mode 0750, never served
    over HTTP, never committed. Real call audio never enters a repo.
@@ -205,11 +206,14 @@ hour recorded, then a 15-minute measurement run (below), then
   - Files are written on the main loop; a write that stalls longer than
     the timeout could end the next segment early. Measured writes take
     about 40 ms (step 4).
-  - Old files are deleted only while the recorder runs (at start, then
-    hourly). With the scanner off they stay until its next start.
-  - Drops are counted, not logged with their length, and unlabelled is
-    checked before short, so the counts do not separate fragments from
-    lost transmissions (step 4).
+  - Resolved 2026-12-02: expired day folders are also deleted hourly by
+    `systemd/mcfrs-calltap-prune.timer` (`mcfrs-calltap --prune-only`),
+    whatever the scanner is doing, catching up a run missed while the box
+    was off. Its prune and the recorder's tolerate each other.
+  - Resolved 2026-12-02: every dropped segment is logged, one line each
+    (reason, length, talkgroup or none, end reason; never the radio ID),
+    and short is checked first, so a fragment counts as short whatever its
+    label. The step 4 drop counts above were made under the old order.
   - `grpaddr` is not used for labels: only the talkgroup and radio ID are
     known to be cleared at the end of a transmission.
 - No files while another tenant holds the dongle. Consumers already treat

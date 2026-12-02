@@ -34,7 +34,10 @@ rx.py  -w -W 127.0.0.1 -u 23456        decoded voice, PCM over UDP (loopback onl
   recording). It needs the 2-byte end-of-transmission flags the pacer
   throws away, hence the tee. Segmenting, labels, file format and the 7-day
   retention: `adr/0004-per-call-audio-tap.md`. The spool path is in the
-  unit; it is never served or committed.
+  unit; it is never served or committed. Expired day folders are also
+  deleted hourly by `systemd/mcfrs-calltap-prune.timer`, which
+  `bin/install-on-box.sh` enables in every mode, so the retention holds
+  while the scanner is off.
 - Per-box secrets/devices live in `/etc/mcfrs-scanner/audio.env`
   (template `config/audio.env.example`, never committed filled-in).
 - Icecast listens on the port in `config/audio.env.example`; the mount is

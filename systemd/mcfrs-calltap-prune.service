@@ -1,0 +1,22 @@
+[Unit]
+Description=MCFRS per-call recorder: delete expired day folders (scanner on or off)
+# Keeps ADR 0004 decision 4 (retention) while the scanner is off: the recorder
+# prunes only while it runs, and it is BindsTo= the scanner. This oneshot is not
+# bound to anything; mcfrs-calltap-prune.timer starts it. Overlapping with the
+# recorder's own prune is harmless (prune() tolerates a concurrent pruner).
+
+[Service]
+Type=oneshot
+User=rocketman
+# The spool path's authority is systemd/mcfrs-calltap.service (its --spool); the
+# retention is the script's default there and here. tests/test_calltap.py checks
+# that both match.
+ExecStart=/usr/local/bin/mcfrs-calltap --prune-only --spool /var/lib/mcfrs-scanner/calls
+# Same spool ownership, permissions and hardening as the recorder.
+StateDirectory=mcfrs-scanner mcfrs-scanner/calls
+StateDirectoryMode=0750
+UMask=0027
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
