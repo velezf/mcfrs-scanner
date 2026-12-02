@@ -6,6 +6,8 @@ mono PCM datagrams (320 bytes = 20 ms on the P25 path); a 2-byte datagram is a f
 on a retune. Labels come from the OP25 terminal's `update` reply, which lags the
 audio by up to a poll. All audio here is synthetic bytes; radio IDs are made up.
 """
+import argparse
+import collections
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -13,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import queue
 import re
 import struct
 import tempfile
@@ -241,11 +244,11 @@ class SegmenterTests(unittest.TestCase):
 
     # --- what is not kept -------------------------------------------------
 
-    def call(self, reply, frames):
+    def call(self, reply, frames, start=T0):
         """A transmission: frames, `reply` observed after the 5th, then DRAIN."""
-        out, t = [], T0
+        out, t = [], start
         for i, f in enumerate(frames):
-            t = T0 + i * 0.02
+            t = start + i * 0.02
             out += self.s.feed(f, t)
             if i == 4 and reply is not None:
                 out += self.s.observe(reply, t + 0.01)
@@ -278,6 +281,50 @@ class SegmenterTests(unittest.TestCase):
         self.assertEqual(dict(self.s.dropped), {"silent": 1})
         nearly = silence[:24] + [bytes(2 * FRAME_SAMPLES - 2) + struct.pack("<h", 3)]
         self.assertEqual(len(self.call(op25(DISP, "MCFR 7A2 Disp", UNIT_A), nearly)), 1)
+
+    def test_short_is_checked_first_so_a_fragment_counts_as_short_whatever_its_label(self):
+        # Step 4 (ADR 0004): 0.08 s fragments with no label were counted as unlabelled,
+        # so the counts did not separate fragments from lost transmissions.
+        for name, reply in (("no label", None),
+                            ("encrypted", op25(DISP, "MCFR 7A2 Disp", UNIT_A, encrypted=1)),
+                            ("unlisted", op25(EMRC, "MCFR 7H1 EMRC", UNIT_A))):
+            with self.subTest(name):
+                self.s = self.m.Segmenter(TGS, timeout_s=1.0, min_s=0.4, seed_s=1.0)
+                self.assertEqual(self.call(reply, self.frames(19)), [])                   # 0.38 s
+                self.assertEqual(dict(self.s.dropped), {"short": 1})
+
+    def test_an_unlabelled_segment_of_the_minimum_length_is_still_unlabelled(self):
+        self.assertEqual(self.call(None, self.frames(20)), [])                            # 0.40 s
+        self.assertEqual(dict(self.s.dropped), {"unlabelled": 1})
+
+    def taken(self):
+        """The drop records the segmenter hands the I/O loop (none if it hands none over)."""
+        return list(getattr(self.s, "take_drops", lambda: [])())
+
+    def test_every_drop_is_recorded_with_reason_length_talkgroup_and_end_reason(self):
+        _, t = talk(self.s, T0, 4)                         # step 4's fragment: 4 frames, no label, no DRAIN
+        self.s.tick(t + 1.0)
+        start = t + 2.0
+        for reply, frames in ((op25(EMRC, "MCFR 7H1 EMRC", UNIT_A), self.frames(25)),
+                              (op25(DISP, "MCFR 7A2 Disp", UNIT_A, encrypted=1), self.frames(25)),
+                              (None, self.frames(25)),
+                              (op25(DISP, "MCFR 7A2 Disp", UNIT_A), [bytes(2 * FRAME_SAMPLES)] * 25),
+                              (op25(DISP, "MCFR 7A2 Disp", UNIT_A), self.frames(19)),
+                              (op25(DISP, "MCFR 7A2 Disp", UNIT_A), self.frames(25))):   # the last one is kept
+            self.call(reply, frames, start=start)
+            start += 2.0
+        drops = self.taken()
+        self.assertEqual([(d.reason, round(d.duration_s, 3), d.tgid, d.end_reason) for d in drops], [
+            ("short", 0.08, None, "timeout"),
+            ("unlisted", 0.5, EMRC, "drain"),
+            ("encrypted", 0.5, DISP, "drain"),
+            ("unlabelled", 0.5, None, "drain"),
+            ("silent", 0.5, DISP, "drain"),
+            ("short", 0.38, DISP, "drain")])
+        for d in drops:
+            self.assertNotIn(UNIT_A, tuple(d))             # never a radio ID
+        self.assertEqual(sum(self.s.dropped.values()), len(drops))   # the counts still add up
+        self.assertEqual(self.taken(), [])                 # taking empties the list
 
     def test_duration_comes_from_samples_not_arrival_times(self):
         # Phase II frames arrive in bursts: here 2 s of audio inside 0.1 s
@@ -541,6 +588,138 @@ class PruneTests(unittest.TestCase):
     def test_missing_spool_is_not_an_error(self):
         self.assertEqual(self.m.prune(self.root / "absent", T0), 0)
 
+    def test_a_day_folder_another_pruner_removes_meanwhile_is_not_an_error(self):
+        # The recorder's hourly prune and the timer's (--prune-only) can overlap.
+        raced, other, fresh = self.day("2026-11-01"), self.day("2026-11-02"), self.day("2026-11-30")
+        real_scandir = os.scandir
+
+        def the_other_pruner_wins(path):
+            if pathlib.Path(path) == raced and raced.exists():   # between listing the spool and scanning the day
+                for name in os.listdir(raced):
+                    os.unlink(raced / name)
+                os.rmdir(raced)
+            return real_scandir(path)
+
+        with unittest.mock.patch.object(self.m.os, "scandir", side_effect=the_other_pruner_wins):
+            try:
+                removed = self.m.prune(self.spool, T0)
+            except FileNotFoundError as e:
+                self.fail("a folder another pruner removed raised: %s" % e)
+        self.assertEqual(removed, 1)                       # counts only what this call removed
+        self.assertEqual((raced.exists(), other.exists(), fresh.exists()), (False, False, True))
+
+
+class PruneOnlyTests(unittest.TestCase):
+    """`mcfrs-calltap --prune-only`: what the timer runs, scanner on or off (ADR 0004 decision 4)."""
+
+    def setUp(self):
+        self.m = load()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.spool = pathlib.Path(tmp.name) / "calls"
+        self.spool.mkdir()
+
+    def day(self, days_ago):
+        d = self.spool / time.strftime("%Y-%m-%d", time.gmtime(time.time() - days_ago * 86400))
+        d.mkdir()
+        (d / "x.wav").write_bytes(b"synthetic")
+        return d
+
+    def main(self, *argv):
+        """main(argv) -> (exit code, stderr). Opening a socket or polling OP25 fails the test."""
+        err = io.StringIO()
+        with unittest.mock.patch.object(self.m.socket, "socket", side_effect=AssertionError("opened a socket")), \
+                unittest.mock.patch.object(self.m, "poll_op25", side_effect=AssertionError("polled OP25")), \
+                contextlib.redirect_stderr(err):
+            try:
+                rc = self.m.main(list(argv))
+            except SystemExit as e:
+                rc = e.code
+        return rc or 0, err.getvalue()
+
+    def test_deletes_expired_day_folders_without_a_listen_port_or_talkgroup_file(self):
+        old, today = self.day(9), self.day(0)
+        rc, err = self.main("--prune-only", "--spool", str(self.spool), "--talkgroups", str(self.spool / "absent.tsv"))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((old.exists(), today.exists()), (False, True))
+        self.assertRegex(err, r"\bpruned 1 day folders?\b")
+
+    def test_retention_days_applies(self):
+        kept = self.day(9)
+        rc, err = self.main("--prune-only", "--spool", str(self.spool), "--retention-days", "30")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(kept.exists())
+        self.assertRegex(err, r"\bpruned 0 day folders?\b")
+
+    def test_a_missing_spool_is_nothing_to_prune(self):
+        rc, err = self.main("--prune-only", "--spool", str(self.spool / "absent"))
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"\bpruned 0 day folders?\b")
+
+    def test_an_unreadable_spool_fails_the_run(self):
+        # a oneshot that exits non-zero shows in `systemctl --failed`
+        with unittest.mock.patch.object(self.m, "prune", side_effect=PermissionError(13, "Permission denied")):
+            rc, err = self.main("--prune-only", "--spool", str(self.spool))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("prune failed", err)
+
+
+# ---------------------------------------------------------- recorder loop ----
+
+class Stop(Exception):
+    """Ends record_forever, which otherwise loops until the service stops."""
+
+
+class FakeSocket:
+    """The tee socket: hands out queued datagrams, then would block."""
+
+    def __init__(self, datagrams):
+        self.datagrams = list(datagrams)
+
+    def recv(self, n):
+        if not self.datagrams:
+            raise BlockingIOError
+        return self.datagrams.pop(0)
+
+
+class RecorderLoopTests(unittest.TestCase):
+    """record_forever, the I/O loop, for one pass over real datagrams (select stubbed)."""
+
+    def setUp(self):
+        self.m = load()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.args = argparse.Namespace(spool=os.path.join(tmp.name, "calls"), retention_days=7)
+
+    def run_once(self, replies, datagrams):
+        """Queued terminal replies, then every datagram, in one pass. Returns (stderr lines, segmenter)."""
+        q = queue.Queue()
+        for objs in replies:
+            q.put((time.monotonic(), objs))
+        sock = FakeSocket(datagrams)
+        seg = self.m.Segmenter(TGS)
+        err = io.StringIO()
+        with unittest.mock.patch.object(self.m.select, "select", side_effect=[([sock], [], []), Stop()]):
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(Stop):
+                    self.m.record_forever(self.args, seg, sock, q, collections.Counter())
+        return err.getvalue().splitlines(), seg
+
+    def test_each_dropped_segment_is_logged_with_reason_length_talkgroup_and_end_reason(self):
+        lines, seg = self.run_once(
+            [op25(DISP, "MCFR 7A2 Disp", UNIT_A)],
+            [pcm(1, 8), DRAIN,                             # 0.16 s on 7A2: short
+             pcm(100, 25), DRAIN])                         # 0.5 s, no label left after the DRAIN: unlabelled
+        drops = [x for x in lines if x.startswith("mcfrs-calltap: dropped ")]
+        self.assertEqual(len(drops), 2, lines)
+        short, unlabelled = drops
+        for line, words in ((short, (r"\bshort\b", r"\b0\.16 s\b", r"\btg 4005\b", r"\bdrain\b")),
+                            (unlabelled, (r"\bunlabelled\b", r"\b0\.50 s\b", r"\btg none\b", r"\bdrain\b"))):
+            for w in words:
+                self.assertRegex(line, w)
+        self.assertNotIn(str(UNIT_A), "\n".join(lines))     # radio IDs are never logged
+        self.assertIn("dropped: short 1, unlabelled 1", self.m.summary(seg, collections.Counter()))
+
 
 # ------------------------------------------------------------------- cli ----
 
@@ -555,8 +734,18 @@ class ArgTests(unittest.TestCase):
         a = self.m.parse_args(["--listen-port", PORT])
         expected = {"listen_port": int(PORT), "host": "127.0.0.1",
                     "talkgroups": "/etc/mcfrs-scanner/mcfrs-calltap.tsv", "spool": "/var/lib/mcfrs-scanner/calls",
-                    "poll_ms": 250, "timeout_ms": 1000, "min_ms": 400, "retention_days": 7}
+                    "poll_ms": 250, "timeout_ms": 1000, "min_ms": 400, "retention_days": 7, "prune_only": False}
         self.assertEqual({k: getattr(a, k, None) for k in expected}, expected)
+
+    def test_prune_only_needs_no_listen_port(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                a = self.m.parse_args(["--prune-only"])
+            except SystemExit:
+                self.fail("--prune-only rejected: %s" % err.getvalue().strip())
+        self.assertEqual({k: getattr(a, k, None) for k in ("prune_only", "listen_port", "spool", "retention_days")},
+                         {"prune_only": True, "listen_port": None, "spool": "/var/lib/mcfrs-scanner/calls",
+                          "retention_days": 7})
 
     def test_default_op25_url_matches_the_scanner_unit(self):
         unit = (REPO / "systemd" / "mcfrs-scanner.service").read_text()
@@ -568,12 +757,72 @@ class ArgTests(unittest.TestCase):
         for argv in ([], ["--listen-port", "abc"], ["--listen-port", "0"], ["--listen-port", "65536"],
                      ["--listen-port", PORT, "--poll-ms", "0"], ["--listen-port", PORT, "--timeout-ms", "-5"],
                      ["--listen-port", PORT, "--min-ms", "-1"], ["--listen-port", PORT, "--retention-days", "0"],
-                     ["--listen-port", PORT, "--bogus"]):
+                     ["--listen-port", PORT, "--bogus"],
+                     ["--prune-only", "--listen-port", PORT],          # one job per run: record or prune
+                     ["--prune-only", "--retention-days", "0"]):
             with self.subTest(argv=argv):
                 with contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit) as cm:
                         self.m.parse_args(argv)
                 self.assertEqual(cm.exception.code, 2)
+
+
+# --------------------------------------------------------- units, install ----
+
+def directives(name):
+    """A systemd/ file's directive lines, comments and blanks dropped; None if it is missing."""
+    path = REPO / "systemd" / name
+    if not path.exists():
+        return None
+    return [x.strip() for x in path.read_text().splitlines() if x.strip() and not x.lstrip().startswith(("#", ";"))]
+
+
+def exec_argv(lines):
+    starts = [x for x in lines if x.startswith("ExecStart=")]
+    assert len(starts) == 1, starts
+    return starts[0][len("ExecStart="):].split()
+
+
+def option(argv, name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+class PruneUnitTests(unittest.TestCase):
+    """The timer that keeps the 7 days while the scanner is off. systemd itself only runs on the box."""
+
+    def test_prune_service_is_a_oneshot_on_the_recorders_spool_not_bound_to_the_scanner(self):
+        prune, rec = directives("mcfrs-calltap-prune.service"), directives("mcfrs-calltap.service")
+        self.assertIsNotNone(prune, "systemd/mcfrs-calltap-prune.service is missing")
+        self.assertIn("Type=oneshot", prune)
+        self.assertIn("User=rocketman", prune)
+        argv, rec_argv = exec_argv(prune), exec_argv(rec)
+        self.assertEqual(argv[:2], ["/usr/local/bin/mcfrs-calltap", "--prune-only"])
+        for name in ("--spool", "--retention-days"):       # the recorder's unit is the authority
+            self.assertEqual(option(argv, name), option(rec_argv, name), name)
+        same = ("StateDirectory=", "StateDirectoryMode=", "UMask=", "ProtectSystem=", "ProtectHome=",
+                "PrivateTmp=", "NoNewPrivileges=")
+        self.assertEqual([x for x in prune if x.startswith(same)], [x for x in rec if x.startswith(same)])
+        self.assertEqual([x for x in prune if "mcfrs-scanner.service" in x], [])
+
+    def test_prune_timer_runs_it_on_a_calendar_and_catches_up_a_missed_run(self):
+        timer = directives("mcfrs-calltap-prune.timer")
+        self.assertIsNotNone(timer, "systemd/mcfrs-calltap-prune.timer is missing")
+        self.assertEqual(len([x for x in timer if x.startswith("OnCalendar=")]), 1)   # Persistent= needs OnCalendar=
+        self.assertIn("Persistent=true", timer)
+        self.assertIn([x for x in timer if x.startswith("Unit=")], ([], ["Unit=mcfrs-calltap-prune.service"]))
+        self.assertIn("WantedBy=timers.target", timer)
+        self.assertEqual([x for x in timer if "mcfrs-scanner" in x], [])
+
+    def test_install_script_installs_both_and_enables_the_timer_in_every_mode(self):
+        script = (REPO / "bin" / "install-on-box.sh").read_text().replace("\\\n", " ")
+        commands = [x.strip() for x in script.splitlines() if x.strip() and not x.lstrip().startswith("#")]
+        units = [x for x in commands if x.startswith("install ") and x.endswith("/etc/systemd/system/")]
+        self.assertEqual(len(units), 1, units)
+        for name in ("systemd/mcfrs-calltap-prune.service", "systemd/mcfrs-calltap-prune.timer"):
+            self.assertIn(name, units[0].split())
+        enable = "systemctl enable --now mcfrs-calltap-prune.timer"
+        self.assertIn(enable, commands)
+        self.assertLess(commands.index("systemctl daemon-reload"), commands.index(enable))
 
 
 if __name__ == "__main__":
