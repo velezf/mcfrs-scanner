@@ -98,7 +98,7 @@ class Tracker:
             self._cur = None
 
     def observe(self, objs, now):
-        tgid, tag, src, enc, freq = 0, "", 0, 0, 0
+        tgid, grp, tag, src, enc, freq = 0, 0, "", 0, 0, 0
         for o in objs or []:
             jt = o.get("json_type")
             if jt == "change_freq":
@@ -108,8 +108,10 @@ class Tracker:
             elif jt == "trunk_update":
                 src = int(o.get("srcaddr") or 0)
                 enc = int(o.get("encrypted") or 0)
-                if not tgid:
-                    tgid = int(o.get("grpaddr") or 0)
+                grp = int(o.get("grpaddr") or 0)
+        # change_freq's talkgroup (set at the last retune) wins; the call's own grpaddr is
+        # the fallback. Decided after the loop: OP25 sends trunk_update first.
+        tgid = tgid or grp
         if tgid:
             if self._cur is not None and self._cur["tgid"] != tgid:
                 self._close()

@@ -84,9 +84,9 @@ Each step ends at a gate Frank clears.
      first.
    - Done 2026-12-02 (same stream): expired day folders are deleted by an
      hourly timer too, so the 7 days hold while the scanner is off.
-   - `bin/mcfrs-ui` `Tracker`: the `grpaddr` fallback never applies. OP25
-     lists `trunk_update` before `change_freq`, and `change_freq`'s null
-     talkgroup overwrites it (found 2026-12-01).
+   - Done 2026-12-02: `bin/mcfrs-ui` `Tracker`'s `grpaddr` fallback works
+     in OP25's reply order (`trunk_update` comes before `change_freq`,
+     whose null talkgroup used to overwrite it).
 3. Transcription, matching and the engine bake-off live in
    `mcfrs-dispatch-transcribe` (its ADRs 0001–0002); its `docs/RESUME.md`
    holds that plan.
