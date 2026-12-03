@@ -61,3 +61,9 @@ sdr-mode scanner    # stop the I-Gate, start the scanner (+ audio, + per-call re
 sdr-mode igate      # back to the default job
 ```
 `bin/sdr-mode`, installed to `/usr/local/bin` by `bin/install-on-box.sh`.
+
+## License
+
+Business Source License 1.1: see [`LICENSE`](LICENSE), which holds the
+Additional Use Grant, the Change Date and the Change License. Production use
+beyond that grant needs a commercial license from the Licensor.
