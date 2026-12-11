@@ -75,9 +75,15 @@
       98 transmissions, every WAV with its JSON and playable, 37 conversations against
       the listening page's 38, no restarts. Numbers and the timeout/label-window
       verdicts: `adr/0004-per-call-audio-tap.md`, "Step 4 results".
-- [ ] `7a1-mode off` then `on` on the box (built 2026-12-11, not yet run there): the
-      journal shows OP25 reloading its whitelist, no restart (`NRestarts` unchanged),
-      7A1 gone from the listening page while off and back after `on`.
+- [x] OP25's `reload` over the http terminal does not work on this build — 2026-12-11:
+      `7a1-mode off` posted `{"command": "reload"}`, the terminal answered 200, and the
+      journal showed `update_state: unknown command: {"command": "reload", ...}`.
+      `rx.py` passes the whole JSON message on and `trunking.py` expects the bare word,
+      so the same holds for `skip`, `lockout`, `hold` and `whitelist` sent that way.
+      7A1 stayed followed; the whitelist was put back. `7a1-mode` restarts the scanner instead.
+- [ ] `7a1-mode off` then `on` on the box with the restart: scanner, audio and the
+      per-call recorder all active afterwards, 7A1 gone from the listening page while
+      off and back after `on`, and the length of the gap in recording.
 - [ ] Survives reboot in the chosen default mode
 - [ ] I-Gate still verified on aprs.fi after switching back
 

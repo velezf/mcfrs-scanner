@@ -6,23 +6,23 @@
     sudo 7a1-mode on    follow it again
 
 One receiver follows one voice channel at a time, and 7A1 is the busiest talkgroup, so
-following it costs traffic on the others. Off edits the whitelist OP25 loads and asks a
-running OP25 to reload it: no restart, the dongle keeps its owner. With the scanner not
-running, the file alone changes and OP25 reads it at its next start.
+following it costs traffic on the others. The switch edits the whitelist OP25 loads.
+OP25 reads that file only when it starts, and this build's http terminal does not pass
+a reload on (docs/BRINGUP.md, 2026-12-11), so a running scanner is restarted: a short
+gap in audio and recording. A scanner that is not running is never started here; that
+would take the dongle, which is sdr-mode's job. It reads the file at its next start.
 stdlib only.
 """
 import argparse
-import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 
 TGID = "4000"                      # 7A1 Ops 1: config/mcfrs.tsv
 WHITELIST = "/etc/mcfrs-scanner/mcfrs-whitelist.tsv"
-OP25_URL = "http://127.0.0.1:8090/"            # the OP25 terminal: systemd/mcfrs-scanner.service
+UNIT = "mcfrs-scanner.service"
 # OP25's whitelist reader keeps a line only if its first field is an integer, so this
 # line is skipped by OP25 and still says where the tgid goes when it comes back.
 OFF_LINE = "# 7a1-mode off: " + TGID
@@ -48,10 +48,10 @@ def switch(text, want):
     return _OFF.sub(TGID, text, count=1)
 
 
-def _post(url, body):
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=5) as r:
-        r.read()
+def _systemctl(*args):
+    """(exit status, stdout) of one systemctl call."""
+    r = subprocess.run(["systemctl", *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
 
 
 def _write(path, text):
@@ -69,11 +69,12 @@ def _write(path, text):
         raise
 
 
-def main(argv=None, post=_post):
+def main(argv=None, systemctl=_systemctl):
     ap = argparse.ArgumentParser(prog="7a1-mode", description="whether the scanner follows 7A1 Ops 1")
     ap.add_argument("mode", nargs="?", default="show", choices=["show", "on", "off"])
     ap.add_argument("--whitelist", default=WHITELIST, help="the whitelist OP25 loads")
-    ap.add_argument("--op25-url", default=OP25_URL, help="OP25 http terminal")
+    ap.add_argument("--no-restart", action="store_true",
+                    help="change the file only (the install uses this)")
     args = ap.parse_args(argv)
 
     try:
@@ -86,25 +87,33 @@ def main(argv=None, post=_post):
     if args.mode == "show":
         print("7A1 is %s" % now)
         return 0
+    if now == args.mode:
+        print("7A1 is already %s. Nothing changed." % now)
+        return 0
 
-    if now != args.mode:
-        try:
-            _write(args.whitelist, switch(text, args.mode))
-        except OSError as e:
-            print("7a1-mode: cannot write %s (%s). Run: sudo 7a1-mode %s"
-                  % (args.whitelist, e.strerror or e, args.mode), file=sys.stderr)
-            return 1
-    # Reload even when the file already said so: a running OP25 may hold an older copy.
-    body = json.dumps([{"command": "reload", "arg1": 0, "arg2": 0}]).encode()
     try:
-        post(args.op25_url, body)
-    except urllib.error.HTTPError as e:
-        print("7a1-mode: the whitelist is written but OP25 refused the reload: %s" % e, file=sys.stderr)
+        _write(args.whitelist, switch(text, args.mode))
+    except OSError as e:
+        print("7a1-mode: cannot write %s (%s). Run: sudo 7a1-mode %s"
+              % (args.whitelist, e.strerror or e, args.mode), file=sys.stderr)
         return 1
-    except (urllib.error.URLError, OSError):
+    if args.no_restart:
+        print("7A1 is %s in the file. The scanner was not restarted." % args.mode)
+        return 0
+    if systemctl("is-active", UNIT)[1] != "active":
         print("7A1 is %s. The scanner is not running: it takes effect at its next start." % args.mode)
         return 0
-    print("7A1 is %s. OP25 was told to reload its whitelist." % args.mode)
+    rc, _ = systemctl("restart", UNIT)
+    if rc != 0:
+        print("7a1-mode: the whitelist is written but the restart of %s failed (status %d)"
+              % (UNIT, rc), file=sys.stderr)
+        return 1
+    after = systemctl("is-active", UNIT)[1]
+    if after != "active":
+        print("7a1-mode: the whitelist is written but %s is '%s' after the restart"
+              % (UNIT, after), file=sys.stderr)
+        return 1
+    print("7A1 is %s. The scanner was restarted to load it." % args.mode)
     return 0
 
 

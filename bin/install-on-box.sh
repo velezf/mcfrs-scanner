@@ -22,7 +22,8 @@ grep -q '^CALLTAP_PORT=' /etc/mcfrs-scanner/audio.env || { echo; grep '^CALLTAP_
 sed -i 's#\tmcfrs.tsv\t#\t/etc/mcfrs-scanner/mcfrs.tsv\t#; s#\tmcfrs-whitelist.tsv\t#\t/etc/mcfrs-scanner/mcfrs-whitelist.tsv\t#' /etc/mcfrs-scanner/mcfrs-trunk.tsv
 
 install -m 0755 bin/sdr-mode bin/7a1-mode bin/mcfrs-audio bin/op25-pcm-pace bin/mcfrs-ui bin/mcfrs-calltap /usr/local/bin/
-[ "$SEVEN_A1" != "7A1 is off" ] || python3 bin/7a1-mode off
+# File only: a running scanner already holds the state it was started with.
+[ "$SEVEN_A1" != "7A1 is off" ] || python3 bin/7a1-mode off --no-restart
 install -m 0644 systemd/mcfrs-scanner.service systemd/mcfrs-audio.service systemd/mcfrs-ui.service \
     systemd/mcfrs-calltap.service systemd/mcfrs-calltap-prune.service systemd/mcfrs-calltap-prune.timer \
     /etc/systemd/system/

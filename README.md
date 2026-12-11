@@ -71,8 +71,9 @@ sudo 7a1-mode on    # follow it again, to listen
 ```
 One receiver follows one voice channel at a time, and 7A1 is the busiest
 talkgroup, so following it costs traffic on the others. The switch edits the
-whitelist on the box and asks a running OP25 to reload it: no restart, and
-the dongle keeps its owner. An install keeps the state the box had.
+whitelist on the box and restarts a running scanner to load it: a short gap
+in audio and recording. It never starts a scanner that is not running. An
+install keeps the state the box had.
 `bin/7a1-mode`, installed the same way.
 
 ## License
