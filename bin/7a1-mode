@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""7a1-mode — whether the scanner follows 7A1 Ops 1.
+
+    7a1-mode            show the state
+    sudo 7a1-mode off   stop following 7A1
+    sudo 7a1-mode on    follow it again
+
+One receiver follows one voice channel at a time, and 7A1 is the busiest talkgroup, so
+following it costs traffic on the others. Off edits the whitelist OP25 loads and asks a
+running OP25 to reload it: no restart, the dongle keeps its owner. With the scanner not
+running, the file alone changes and OP25 reads it at its next start.
+stdlib only.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+TGID = "4000"                      # 7A1 Ops 1: config/mcfrs.tsv
+WHITELIST = "/etc/mcfrs-scanner/mcfrs-whitelist.tsv"
+OP25_URL = "http://127.0.0.1:8090/"            # the OP25 terminal: systemd/mcfrs-scanner.service
+# OP25's whitelist reader keeps a line only if its first field is an integer, so this
+# line is skipped by OP25 and still says where the tgid goes when it comes back.
+OFF_LINE = "# 7a1-mode off: " + TGID
+_ON = re.compile(r"^%s[ \t]*$" % TGID, re.M)
+_OFF = re.compile(r"^%s[ \t]*$" % re.escape(OFF_LINE), re.M)
+
+
+def state(text):
+    """'on' or 'off'. A whitelist with neither line is not one this switch understands."""
+    if _ON.search(text):
+        return "on"
+    if _OFF.search(text):
+        return "off"
+    raise ValueError("no %s line, on or off, in the whitelist" % TGID)
+
+
+def switch(text, want):
+    """The whitelist text with 7A1 switched to `want`; every other line untouched."""
+    if state(text) == want:
+        return text
+    if want == "off":
+        return _ON.sub(OFF_LINE, text, count=1)
+    return _OFF.sub(TGID, text, count=1)
+
+
+def _post(url, body):
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        r.read()
+
+
+def _write(path, text):
+    """Replace the file in one step, keeping its mode."""
+    mode = os.stat(path).st_mode & 0o777
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".7a1-mode.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def main(argv=None, post=_post):
+    ap = argparse.ArgumentParser(prog="7a1-mode", description="whether the scanner follows 7A1 Ops 1")
+    ap.add_argument("mode", nargs="?", default="show", choices=["show", "on", "off"])
+    ap.add_argument("--whitelist", default=WHITELIST, help="the whitelist OP25 loads")
+    ap.add_argument("--op25-url", default=OP25_URL, help="OP25 http terminal")
+    args = ap.parse_args(argv)
+
+    try:
+        with open(args.whitelist) as f:
+            text = f.read()
+        now = state(text)
+    except (OSError, ValueError) as e:
+        print("7a1-mode: %s: %s" % (args.whitelist, e), file=sys.stderr)
+        return 1
+    if args.mode == "show":
+        print("7A1 is %s" % now)
+        return 0
+
+    if now != args.mode:
+        try:
+            _write(args.whitelist, switch(text, args.mode))
+        except OSError as e:
+            print("7a1-mode: cannot write %s (%s). Run: sudo 7a1-mode %s"
+                  % (args.whitelist, e.strerror or e, args.mode), file=sys.stderr)
+            return 1
+    # Reload even when the file already said so: a running OP25 may hold an older copy.
+    body = json.dumps([{"command": "reload", "arg1": 0, "arg2": 0}]).encode()
+    try:
+        post(args.op25_url, body)
+    except urllib.error.HTTPError as e:
+        print("7a1-mode: the whitelist is written but OP25 refused the reload: %s" % e, file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError):
+        print("7A1 is %s. The scanner is not running: it takes effect at its next start." % args.mode)
+        return 0
+    print("7A1 is %s. OP25 was told to reload its whitelist." % args.mode)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

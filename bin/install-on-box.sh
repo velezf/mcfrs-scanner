@@ -9,6 +9,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get install -y icecast2 ffmpeg
 
 install -d /etc/mcfrs-scanner
+# The copy below would quietly turn 7A1 back on: read the box's switch first (bin/7a1-mode).
+SEVEN_A1=$(python3 bin/7a1-mode show 2>/dev/null || true)
 install -m 0644 config/mcfrs.tsv config/mcfrs-whitelist.tsv config/mcfrs-calltap.tsv /etc/mcfrs-scanner/
 [ -f /etc/mcfrs-scanner/mcfrs-trunk.tsv ] || install -m 0644 config/mcfrs-trunk.tsv.example /etc/mcfrs-scanner/mcfrs-trunk.tsv
 [ -f /etc/mcfrs-scanner/audio.env ]      || install -m 0640 -o root -g rocketman config/audio.env.example /etc/mcfrs-scanner/audio.env
@@ -19,7 +21,8 @@ grep -q '^CALLTAP_PORT=' /etc/mcfrs-scanner/audio.env || { echo; grep '^CALLTAP_
 # The trunk.tsv names its tags/whitelist files relative to the OP25 apps dir; point them at /etc.
 sed -i 's#\tmcfrs.tsv\t#\t/etc/mcfrs-scanner/mcfrs.tsv\t#; s#\tmcfrs-whitelist.tsv\t#\t/etc/mcfrs-scanner/mcfrs-whitelist.tsv\t#' /etc/mcfrs-scanner/mcfrs-trunk.tsv
 
-install -m 0755 bin/sdr-mode bin/mcfrs-audio bin/op25-pcm-pace bin/mcfrs-ui bin/mcfrs-calltap /usr/local/bin/
+install -m 0755 bin/sdr-mode bin/7a1-mode bin/mcfrs-audio bin/op25-pcm-pace bin/mcfrs-ui bin/mcfrs-calltap /usr/local/bin/
+[ "$SEVEN_A1" != "7A1 is off" ] || python3 bin/7a1-mode off
 install -m 0644 systemd/mcfrs-scanner.service systemd/mcfrs-audio.service systemd/mcfrs-ui.service \
     systemd/mcfrs-calltap.service systemd/mcfrs-calltap-prune.service systemd/mcfrs-calltap-prune.timer \
     /etc/systemd/system/

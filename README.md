@@ -62,6 +62,19 @@ sdr-mode igate      # back to the default job
 ```
 `bin/sdr-mode`, installed to `/usr/local/bin` by `bin/install-on-box.sh`.
 
+## Following 7A1 or not
+
+```
+7a1-mode            # is the scanner following 7A1 Ops 1?
+sudo 7a1-mode off   # stop following it
+sudo 7a1-mode on    # follow it again, to listen
+```
+One receiver follows one voice channel at a time, and 7A1 is the busiest
+talkgroup, so following it costs traffic on the others. The switch edits the
+whitelist on the box and asks a running OP25 to reload it: no restart, and
+the dongle keeps its owner. An install keeps the state the box had.
+`bin/7a1-mode`, installed the same way.
+
 ## License
 
 Business Source License 1.1: see [`LICENSE`](LICENSE), which holds the

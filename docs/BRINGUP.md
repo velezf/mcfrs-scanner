@@ -75,6 +75,9 @@
       98 transmissions, every WAV with its JSON and playable, 37 conversations against
       the listening page's 38, no restarts. Numbers and the timeout/label-window
       verdicts: `adr/0004-per-call-audio-tap.md`, "Step 4 results".
+- [ ] `7a1-mode off` then `on` on the box (built 2026-12-11, not yet run there): the
+      journal shows OP25 reloading its whitelist, no restart (`NRestarts` unchanged),
+      7A1 gone from the listening page while off and back after `on`.
 - [ ] Survives reboot in the chosen default mode
 - [ ] I-Gate still verified on aprs.fi after switching back
 
