@@ -1,9 +1,12 @@
-# OP25 talkgroup tags: tgid<TAB>tag. Authority for the prose: docs/SYSTEM.md
+# OP25 talkgroup tags: tgid<TAB>tag[<TAB>priority]. Authority for the prose: docs/SYSTEM.md
 # (RadioReference sid 11160, captured 2026-09-02). [ENC] = encrypted per RR; muted, never decoded.
+# Priority: the lower number wins the one receiver when two talkgroups are active at once,
+# and cuts into a call already being followed. No third column = OP25's default, 3.
+# 1 = dispatch, 2 = the tactical talkgroups; both are recorded for training (Frank, 2026-12-11).
 4000	MCFR 7A1 Ops 1
-4005	MCFR 7A2 Disp
-4010	MCFR 7A3 Ops 3
-4015	MCFR 7A4 Inc 10
+4005	MCFR 7A2 Disp	1
+4010	MCFR 7A3 Ops 3	2
+4015	MCFR 7A4 Inc 10	2
 4020	MCFR 7A5 Inc 11
 4025	MCFR 7A6 Inc 12
 4030	MCFR 7A7 Annc 10

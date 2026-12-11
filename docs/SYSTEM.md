@@ -30,6 +30,11 @@ The machine-readable copy the decoder loads is `../config/mcfrs.tsv`
 whitelist is `../config/mcfrs-whitelist.tsv`. Do not maintain a third copy
 here; this section only explains the county's naming.
 
+The tags file also sets which talkgroup wins the one receiver when two are
+active at once: its header says how, and those rows are the priorities in
+force. Dispatch first, then the tactical talkgroups recorded for training;
+everything else is followed for listening only.
+
 - **7A/7B/7C series (4000–4175)** — the working channels. `7A2 Disp`
   (4005) is county-wide fire/EMS dispatch. `Ops`, `Inc NN` (incident) and
   `Annc NN` (announcement) talkgroups are assigned to incidents by

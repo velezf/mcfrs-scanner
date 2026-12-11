@@ -84,6 +84,9 @@
 - [ ] `7a1-mode off` then `on` on the box with the restart: scanner, audio and the
       per-call recorder all active afterwards, 7A1 gone from the listening page while
       off and back after `on`, and the length of the gap in recording.
+- [ ] Talkgroup priority on the box (built 2026-12-11, not yet loaded there; needs a
+      scanner restart): the journal's start-up lines show prio 1 for 7A2 and 2 for 7A3
+      and 7A4, and a `voice preempt` line appears when one of them cuts into another call.
 - [ ] Survives reboot in the chosen default mode
 - [ ] I-Gate still verified on aprs.fi after switching back
 
