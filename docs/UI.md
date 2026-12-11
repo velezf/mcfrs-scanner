@@ -16,6 +16,11 @@ every mode; it says "scanner off" when the I-Gate has the dongle.
 
 ## Where it comes from
 
+**Only `update` may be sent to OP25's http terminal.** On this build a
+trunking command sent that way (`reload`, `skip`, `lockout`, `hold`,
+`whitelist`) stops OP25 following calls while it still looks healthy
+(`BRINGUP.md`, 2026-12-11).
+
 OP25's http terminal answers a JSON `update` with `change_freq`
 (talkgroup id, tag, frequency) and `trunk_update` (`srcaddr` = the radio
 transmitting, `grpaddr`, `encrypted`). The page polls that twice a second

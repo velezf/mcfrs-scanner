@@ -81,12 +81,24 @@
       `rx.py` passes the whole JSON message on and `trunking.py` expects the bare word,
       so the same holds for `skip`, `lockout`, `hold` and `whitelist` sent that way.
       7A1 stayed followed; the whitelist was put back. `7a1-mode` restarts the scanner instead.
-- [ ] `7a1-mode off` then `on` on the box with the restart: scanner, audio and the
-      per-call recorder all active afterwards, 7A1 gone from the listening page while
-      off and back after `on`, and the length of the gap in recording.
-- [ ] Talkgroup priority on the box (built 2026-12-11, not yet loaded there; needs a
-      scanner restart): the journal's start-up lines show prio 1 for 7A2 and 2 for 7A3
-      and 7A4, and a `voice preempt` line appears when one of them cuts into another call.
+- [x] The first `reload` cost 43 minutes of recording — 2026-12-11: the unknown-command
+      branch in `trunking.py` ends in `assert 0 == 1`, which stopped OP25 following
+      calls. The unit stayed `active` with `NRestarts=0` and the terminal kept
+      answering; the per-call recorder wrote nothing from 16:33 to 17:16 Eastern, until
+      the first restart. After any change to the scanner, the check that can fail is
+      new files in the recorder's spool.
+- [x] `7a1-mode off` then `on` on the box with the restart — 2026-12-11, 17:16 and 17:22
+      Eastern: scanner, audio, the per-call recorder and the listening page all active
+      again in the same second both times. Off for six minutes: 5 transmissions
+      recorded on 7A2, 1 on 7A3, none on 7A1. On again: 8 on 7A1 and 1 on 7A2 in two
+      minutes. First recording 28 s after the first restart and 27 s after the second.
+      Not looked at: the listening page itself while off.
+- [~] Talkgroup priority on the box — 2026-12-11: `config/mcfrs.tsv` installed and loaded
+      by the 17:16 restart. Read with OP25's own tags reader on the box, the file gives
+      the priorities its header states, and the default for everything else. Not seen:
+      a live preemption. At the unit's log level OP25 prints neither the priorities at
+      start-up nor a `voice preempt` line, so this needs a higher `-v` or a count of
+      recordings on a busy day before and after.
 - [ ] Survives reboot in the chosen default mode
 - [ ] I-Gate still verified on aprs.fi after switching back
 

@@ -42,5 +42,11 @@ copies the decoder loads), `systemd/*.service` (paths, ports, unit relationships
   only sanctioned switch. Do not `systemctl start` either unit by hand.
 - Never touch `apogee-ingest` / `apogee-panel` / the LoRa radio from this
   repo. They are a different failure domain and a different repo.
+- Never send a trunking command (`reload`, `skip`, `lockout`, `hold`,
+  `whitelist`) to OP25's http terminal. On this build it stops OP25 following
+  calls while the unit stays `active` (`docs/BRINGUP.md`, 2026-12-11: 43
+  minutes of recording lost). Change the whitelist or tags file and restart;
+  `bin/7a1-mode` is the sanctioned way for 7A1. After any change to the
+  scanner, confirm new files are arriving in the recorder's spool.
 - Never attempt to decode encrypted talkgroups. OP25 is run with encrypted
   audio muted; the tags file marks them `[ENC]` so nobody wonders.

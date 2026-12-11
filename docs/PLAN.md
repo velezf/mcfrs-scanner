@@ -53,6 +53,17 @@ Whitelist pruning (start with dispatch + ops + incidents; add stations by
 taste), talkgroup priority, encrypted-call muting confirmed (a 7D call
 must produce silence, logged not heard).
 
+Done 2026-12-11, results in `BRINGUP.md`:
+- **Talkgroup priority:** the recorded talkgroups outrank the ones followed
+  only for listening (`../config/mcfrs.tsv`, its header). Loaded on the box;
+  a live preemption not yet seen.
+- **A switch for 7A1:** `bin/7a1-mode` (README, "Following 7A1 or not"). It
+  restarts the scanner, because OP25's http terminal cannot be used to
+  change what is followed on this build.
+
+Open: how much traffic on the recorded talkgroups the one receiver still
+misses, and whether the whitelist should be pruned further for that.
+
 ## Phase 6 — the listening page (DONE 2026-09-03)
 
 `bin/mcfrs-ui` + `systemd/mcfrs-ui.service`, always on: current talkgroup
