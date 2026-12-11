@@ -2,18 +2,18 @@
 
 7A1 is the busiest talkgroup and the one receiver follows one voice channel at a time,
 so following it costs traffic on the talkgroups that are recorded for training. The
-switch edits the whitelist OP25 loads and asks a running OP25 to reload it. All files
-here are temporary; the OP25 terminal is a fake.
+switch edits the whitelist OP25 loads. OP25 reads that file only when it starts, and
+this build's http terminal does not pass a reload on (docs/BRINGUP.md, 2026-12-11), so
+a running scanner is restarted to load it. All files here are temporary; systemctl is a
+fake.
 """
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
-import json
 import pathlib
 import tempfile
 import unittest
-import urllib.error
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "bin" / "7a1-mode"
@@ -39,16 +39,25 @@ def followed(text):
     return out
 
 
-class Terminal:
-    """Stands in for the OP25 http terminal: records what was posted, or refuses."""
+class Systemctl:
+    """Stands in for systemctl: records the calls and answers as a scanner in `active` would.
+    `restart_rc` is what a restart returns; `after` is the state a restart leaves behind."""
 
-    def __init__(self, error=None):
-        self.posts, self.error = [], error
+    def __init__(self, active="active", restart_rc=0, after="active"):
+        self.active, self.restart_rc, self.after, self.calls = active, restart_rc, after, []
 
-    def __call__(self, url, body):
-        if self.error:
-            raise self.error
-        self.posts.append((url, json.loads(body)))
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == "is-active":
+            return (0 if self.active == "active" else 3), self.active
+        if args[0] == "restart":
+            if self.restart_rc == 0:
+                self.active = self.after
+            return self.restart_rc, ""
+        raise AssertionError("unexpected systemctl call: %r" % (args,))
+
+    def restarts(self):
+        return [c for c in self.calls if c[0] == "restart"]
 
 
 class SwitchText(unittest.TestCase):
@@ -93,55 +102,70 @@ class Command(unittest.TestCase):
         self.path.write_text(WHITELIST.read_text())
         self.path.chmod(0o644)
 
-    def run_mode(self, *args, terminal=None):
-        terminal = terminal if terminal is not None else Terminal()
+    def run_mode(self, *args, systemctl=None):
+        systemctl = systemctl if systemctl is not None else Systemctl()
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = self.m.main([*args, "--whitelist", str(self.path), "--op25-url", "http://op25.test/"],
-                             post=terminal)
-        return rc, out.getvalue(), err.getvalue(), terminal
+            rc = self.m.main([*args, "--whitelist", str(self.path)], systemctl=systemctl)
+        return rc, out.getvalue(), err.getvalue(), systemctl
 
-    def test_off_rewrites_the_whitelist_and_tells_op25_to_reload(self):
-        rc, out, _, terminal = self.run_mode("off")
+    def test_off_rewrites_the_whitelist_and_restarts_the_running_scanner(self):
+        rc, out, _, systemctl = self.run_mode("off")
         self.assertEqual(rc, 0)
         self.assertNotIn(4000, followed(self.path.read_text()))
-        self.assertEqual(terminal.posts, [("http://op25.test/", [{"command": "reload", "arg1": 0, "arg2": 0}])])
+        self.assertEqual(systemctl.restarts(), [("restart", "mcfrs-scanner.service")])
         self.assertIn("off", out)
+        self.assertIn("restarted", out)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
 
     def test_on_brings_7a1_back(self):
         self.run_mode("off")
-        rc, _, _, terminal = self.run_mode("on")
+        rc, _, _, systemctl = self.run_mode("on")
         self.assertEqual(rc, 0)
         self.assertEqual(self.path.read_text(), WHITELIST.read_text())
-        self.assertEqual(len(terminal.posts), 1)
+        self.assertEqual(len(systemctl.restarts()), 1)
 
-    def test_show_is_the_default_and_changes_and_sends_nothing(self):
+    def test_show_is_the_default_and_changes_and_restarts_nothing(self):
         before = self.path.read_text()
         for args in ((), ("show",)):
-            rc, out, _, terminal = self.run_mode(*args)
-            self.assertEqual((rc, terminal.posts, self.path.read_text()), (0, [], before))
+            rc, out, _, systemctl = self.run_mode(*args)
+            self.assertEqual((rc, systemctl.restarts(), self.path.read_text()), (0, [], before))
             self.assertIn("on", out)
 
-    def test_with_the_scanner_not_running_the_file_changes_and_it_says_when_it_takes_effect(self):
-        down = Terminal(urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")))
-        rc, out, _, _ = self.run_mode("off", terminal=down)
-        self.assertEqual(rc, 0)
+    def test_asking_for_the_state_already_set_does_not_interrupt_the_scanner(self):
+        rc, out, _, systemctl = self.run_mode("on")
+        self.assertEqual((rc, systemctl.restarts()), (0, []))
+        self.assertIn("already", out)
+
+    def test_with_the_scanner_not_running_the_file_changes_and_nothing_is_started(self):
+        # Starting the scanner would take the dongle from the I-Gate: that is sdr-mode's job.
+        rc, out, _, systemctl = self.run_mode("off", systemctl=Systemctl(active="inactive"))
+        self.assertEqual((rc, systemctl.restarts()), (0, []))
         self.assertNotIn(4000, followed(self.path.read_text()))
         self.assertIn("next start", out)
 
-    def test_a_terminal_that_answers_with_an_error_is_a_failure_that_shows(self):
-        broken = Terminal(urllib.error.HTTPError("http://op25.test/", 500, "boom", None, None))
-        rc, _, err, _ = self.run_mode("off", terminal=broken)
+    def test_no_restart_changes_only_the_file(self):
+        # For the install, which rewrites a file the running scanner has already loaded.
+        rc, _, _, systemctl = self.run_mode("off", "--no-restart")
+        self.assertEqual((rc, systemctl.calls), (0, []))
+        self.assertNotIn(4000, followed(self.path.read_text()))
+
+    def test_a_restart_that_fails_is_a_failure_that_shows(self):
+        rc, _, err, _ = self.run_mode("off", systemctl=Systemctl(restart_rc=1))
         self.assertEqual(rc, 1)
-        self.assertIn("reload", err)
+        self.assertIn("restart", err)
+
+    def test_a_scanner_that_does_not_come_back_after_the_restart_is_a_failure_that_shows(self):
+        rc, _, err, _ = self.run_mode("off", systemctl=Systemctl(after="failed"))
+        self.assertEqual(rc, 1)
+        self.assertIn("failed", err)
 
     def test_without_write_access_it_fails_and_names_sudo(self):
         self.path.chmod(0o444)
         pathlib.Path(self.dir.name).chmod(0o555)
         self.addCleanup(pathlib.Path(self.dir.name).chmod, 0o755)
-        rc, _, err, terminal = self.run_mode("off")
-        self.assertEqual((rc, terminal.posts), (1, []))
+        rc, _, err, systemctl = self.run_mode("off")
+        self.assertEqual((rc, systemctl.restarts()), (1, []))
         self.assertIn("sudo", err)
         self.assertIn(4000, followed(self.path.read_text()))
 
@@ -166,6 +190,7 @@ class Install(unittest.TestCase):
         read = next(i for i, l in enumerate(lines) if "7a1-mode" in l and "show" in l)
         copy = next(i for i, l in enumerate(lines) if l.startswith("install ") and "mcfrs-whitelist.tsv" in l)
         back = next(i for i, l in enumerate(lines) if "7a1-mode" in l and "off" in l and "show" not in l)
+        self.assertIn("--no-restart", lines[back])
         self.assertLess(read, copy)
         self.assertLess(copy, back)
 
