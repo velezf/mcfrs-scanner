@@ -45,7 +45,8 @@ arrives, the AUX path plays the same audio.
 `bin/mcfrs-audio` to `/usr/local/bin`, config to `/etc/mcfrs-scanner`,
 and sets up Icecast. The reciprocal `Conflicts=mcfrs-scanner.service` in
 `aprs-igate.service` is a commit in the `aprs-igate` repo (cross-repo). Verify: switching both ways five times leaves exactly one
-`rtl_*`/`rx.py` process; a reboot comes up in the mode last selected.
+`rtl_*`/`rx.py` process; a reboot comes up in the default
+mode (`BRINGUP.md`, decision 3), whichever was selected before it.
 
 ## Phase 5 — tune what we hear
 

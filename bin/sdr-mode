@@ -2,8 +2,8 @@
 # sdr-mode — the ONLY sanctioned way to move the RTL-SDR between jobs on apogee-gs.
 # One dongle, one owner. systemd Conflicts= is the guard; this is the hand on the switch.
 #   sdr-mode            show who owns the dongle
-#   sdr-mode igate      APRS I-Gate (the default job)
-#   sdr-mode scanner    MCFRS P25 scanner
+#   sdr-mode igate      APRS I-Gate
+#   sdr-mode scanner    MCFRS P25 scanner (the job at boot: docs/BRINGUP.md, decision 3)
 #   sdr-mode off        neither (dongle free for rtl_test etc.)
 set -eu
 IGATE=aprs-igate.service
