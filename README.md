@@ -44,7 +44,8 @@ follows voice grants by retuning a single dongle.
 **2026-09-02 — LIVE on `apogee-gs`.** OP25 built, control channel locked on
 the roof J-pole, dispatch and ops calls heard, Icecast stream holding.
 Listen at the mount named in `docs/AUDIO.md`; add the USB audio adapter
-described there for the 3.5 mm AUX path. I-Gate stays the boot default. Live status and the
+described there for the 3.5 mm AUX path. The scanner is the
+boot default since 2026-12-16 (`docs/BRINGUP.md`, decision 3). Live status and the
 verification bar: `docs/BRINGUP.md`; phases: `docs/PLAN.md`.
 
 ## Listening
@@ -58,7 +59,7 @@ get names as you learn them (`config/radio-ids.tsv.example`).
 ```
 sdr-mode            # who owns the dongle right now
 sdr-mode scanner    # stop the I-Gate, start the scanner (+ audio, + per-call recorder)
-sdr-mode igate      # back to the default job
+sdr-mode igate      # stop the scanner, start the I-Gate (until the next reboot)
 ```
 `bin/sdr-mode`, installed to `/usr/local/bin` by `bin/install-on-box.sh`.
 

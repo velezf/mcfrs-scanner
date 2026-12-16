@@ -5,8 +5,15 @@
 1. **Audio: Icecast stream + a 3.5 mm AUX output.** Pipeline and the
    USB-audio-adapter recommendation: `AUDIO.md`.
 2. **Antenna:** measure the J-pole at 853 MHz in phase 2 before buying.
-3. **I-Gate is the default job after reboot.** The scanner is never
-   enabled at boot; `sdr-mode scanner` is the deliberate switch.
+3. **The scanner is the default job after reboot** (Frank, 2026-12-16;
+   replaces the I-Gate, the default since 2026-09-02). A power cut that day
+   brought the box back on the I-Gate, and dispatch went unrecorded until
+   someone switched. Set on the box with
+   `sudo systemctl disable aprs-igate.service` and
+   `sudo systemctl enable mcfrs-scanner.service`; swap the two units to go
+   back. Enable only one. `sdr-mode` changes the job now, not the one at
+   boot. `bin/install-on-box.sh` sets neither, so a rebuilt box needs both
+   commands; enabling `aprs-igate` again, as a reinstall of it may, undoes this.
 4. **Repo name `mcfrs-scanner`**; origin `git@github.com:velezf/mcfrs-scanner` (public, created 2026-09-03).
 5. **OP25 install approved** ("commit and move forward on the OP25").
 
@@ -28,7 +35,7 @@
    antenna and no switching at all.
 3. **Default mode after reboot** — I-Gate (current behaviour) or last
    selected? Plan assumes I-Gate stays the default; the scanner is the
-   thing you switch to on purpose.
+   thing you switch to on purpose. (Changed 2026-12-16: decision 3 above.)
 4. **Repo name / origin.** Scaffolded as `mcfrs-scanner`; no remote yet.
 
 ## Found during install (2026-09-02)
@@ -99,7 +106,8 @@
       a live preemption. At the unit's log level OP25 prints neither the priorities at
       start-up nor a `voice preempt` line, so this needs a higher `-v` or a count of
       recordings on a busy day before and after.
-- [ ] Survives reboot in the chosen default mode
+- [ ] Survives reboot in the chosen default mode — the scanner since 2026-12-16;
+      the units are enabled and disabled to match, no reboot since
 - [ ] I-Gate still verified on aprs.fi after switching back
 
 ## Legal note (so it is written down once)

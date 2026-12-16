@@ -1,8 +1,8 @@
 #!/bin/sh
 # install-on-box.sh — put this repo's pieces where systemd and the shell find them.
 # Run ON apogee-gs from a checkout (rsync the repo over, then: sudo ./bin/install-on-box.sh).
-# Idempotent. Does NOT enable the scanner at boot: the I-Gate is the default job
-# (decided 2026-09-02); the scanner is what you switch to with `sdr-mode scanner`.
+# Idempotent. Does NOT set which job starts at boot. That is the scanner since
+# 2026-12-16; the two commands that set it are in docs/BRINGUP.md, decision 3.
 set -eu
 cd "$(dirname "$0")/.."
 export DEBIAN_FRONTEND=noninteractive
